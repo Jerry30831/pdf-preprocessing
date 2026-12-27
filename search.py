@@ -1,0 +1,60 @@
+"""Find bounded literal excerpts in verified preprocessing output."""
+import argparse
+import json
+from pathlib import Path
+import re
+import unicodedata
+
+from preprocess import digest, parse_pages
+
+
+def normalize(text):
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def search(path, terms, pages, limit):
+    manifest = json.loads(path.with_suffix(path.suffix + ".json").read_text(encoding="utf-8"))
+    if digest(path) != manifest["markdown_sha256"]:
+        raise ValueError("Markdown hash mismatch")
+    if any("span" not in r and "cloud_pages" not in r for r in manifest["pages"]):
+        raise ValueError("Run preprocess.py to rebuild the page index")
+    scope = set(parse_pages(pages, manifest["source_pages"]))
+    text = path.read_text(encoding="utf-8")
+    pattern = re.compile("|".join(re.escape(normalize(term)) for term in terms))
+    hits = []
+    for record in manifest["pages"]:
+        numbers = record.get("cloud_pages", [record["page"]])
+        if not scope.issuperset(numbers) or "span" not in record:
+            continue
+        start, end = record["span"]
+        section = normalize(text[start:end])
+        next_start = 0
+        for match in pattern.finditer(section):
+            if match.start() < next_start:
+                continue
+            left = max(next_start, match.start()-120)
+            next_start = min(len(section), match.end()+120)
+            hits.append({"pages": numbers, "method": record["method"],
+                         "excerpt": section[left:next_start]})
+            if len(hits) > limit:
+                break
+        if len(hits) > limit:
+            break
+    return {"hits": hits[:limit], "truncated": len(hits) > limit,
+            "unresolved_pages": sorted(scope.intersection(manifest["unresolved_pages"]))}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("markdown", type=Path)
+    parser.add_argument("terms", nargs="+")
+    parser.add_argument("--pages")
+    parser.add_argument("--limit", type=int, default=8)
+    args = parser.parse_args()
+    if not 1 <= args.limit <= 100 or any(not t.strip() or len(t) > 100 for t in args.terms):
+        parser.error("Use nonempty terms up to 100 characters and a limit from 1 to 100")
+    try:
+        print(json.dumps(search(args.markdown, args.terms, args.pages, args.limit), ensure_ascii=False))
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
+

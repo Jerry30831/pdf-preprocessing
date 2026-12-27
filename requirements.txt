@@ -1,0 +1,5 @@
+# Versions used in the local environment at handoff for the PDF and image libraries.
+PyMuPDF==1.26.6
+Pillow==13.0.0
+# Required only for benchmark Markdown token counts.
+tiktoken>=0.8

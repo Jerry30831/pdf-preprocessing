@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Extract PDF text first, then targeted local OCR; optionally authorized MinerU."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from visual_inventory import inventory
+
+VERSION = 7
+BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
+BASE = "https://mineru.net/api/v1/agent"
+LIMIT = 10_000_000
+MAX_CHUNK = 10
+
+
+def digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def parse_pages(spec: str | None, count: int) -> list[int]:
+    if not spec:
+        return list(range(1, count + 1))
+    selected = set()
+    for bit in spec.split(","):
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", bit.strip())
+        if not m:
+            raise ValueError(f"Invalid page selection: {bit}")
+        a = int(m[1])
+        b = int(m[2] or a)
+        if not 1 <= a <= b <= count:
+            raise ValueError(f"Page range outside 1-{count}: {bit}")
+        selected.update(range(a, b + 1))
+    return sorted(selected)
+
+
+def clean(s: str) -> str:
+    return s.replace("\x00", "").replace("\r\n", "\n").strip()
+
+
+def meaningful(s: str) -> int:
+    return sum(c.isalnum() for c in s)
+
+
+def tesseract_languages(data_dir: Path | None = None) -> set[str]:
+    if not shutil.which("tesseract"):
+        try:
+            import tesserocr
+            return set(tesserocr.get_languages(str(data_dir or BUNDLED_TESSDATA))[1])
+        except (ImportError, RuntimeError, OSError):
+            return set()
+    try:
+        cmd = ["tesseract"] + (["--tessdata-dir", str(data_dir)] if data_dir else []) + ["--list-langs"]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=True)
+        return {line.strip() for line in r.stdout.splitlines() if re.fullmatch(r"[\w/-]+", line.strip())}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
+CJK = {"jpn", "chi_sim", "chi_tra"}
+
+
+def ink_runs(projection, max_gap):
+    """Join neighboring strokes and return half-open spans in preview pixels."""
+    spans = []
+    for index, active in enumerate(projection):
+        if not active:
+            continue
+        if spans and index-spans[-1][1] <= max_gap:
+            spans[-1][1] = index+1
+        else:
+            spans.append([index, index+1])
+    return spans
+
+
+def layout(image, cjk):
+    from PIL import ImageOps
+    preview = image.convert("L")
+    preview.thumbnail((1000, 1200))
+    ink = ImageOps.invert(preview).point(lambda x: 255 if x > 70 else 0)
+    w, h = ink.size
+    width, height = image.size
+    projection = ink.getprojection()[0]
+    # Vertical CJK lines have long, narrow ink bands with substantial overlap.
+    if cjk:
+        bands = ink_runs(projection, max(1, w//250))
+        bounds = [ink.crop((a, 0, b, h)).getbbox() for a, b in bands if b-a >= w*.009]
+        if (2 <= len(bounds) <= 30 and
+                all(b[3]-b[1] > max(h*.16, 4*(b[2]-b[0])) for b in bounds) and
+                min(b[3] for b in bounds)-max(b[1] for b in bounds) > h*.12):
+            return "vertical", []
+    # Use full-height gutters only. A title crossing a gutter prevents splitting.
+    spans = ink_runs(projection, round(w*.027))
+    # A detached right-aligned value can create a gap wider than the gutter.
+    # Group repeated text/value pairs before measuring column boundaries.
+    if 4 <= len(spans) <= 10 and len(spans) % 2 == 0:
+        pairs = list(zip(spans[::2], spans[1::2]))
+        if all(a[1]-a[0] >= w*.12 and b[1]-b[0] < w*.12 for a, b in pairs):
+            spans = [(a[0], b[1]) for a, b in pairs]
+    if not 2 <= len(spans) <= 5:
+        return "page", []
+    for a, b in spans:
+        bounds = ink.crop((a, 0, b, h)).getbbox()
+        if b-a < w*.12 or bounds[3]-bounds[1] < h*.12:
+            return "page", []
+    cuts = [0] + [round((a[1]+b[0])*width/(2*w)) for a,b in zip(spans, spans[1:])] + [width]
+    return "columns", [(a, 0, b, height) for a,b in zip(cuts, cuts[1:])]
+
+
+def vertical_languages(lang, data_dir):
+    names = [name+"_vert" for name in lang.split("+") if name in CJK]
+    if not names:
+        return lang, data_dir
+    if data_dir and all((data_dir / (name+".traineddata")).is_file() for name in names):
+        return "+".join(names), data_dir
+    if data_dir is None or data_dir == BUNDLED_TESSDATA:
+        return "+".join(names), BUNDLED_TESSDATA
+    return lang, data_dir
+
+
+def recognize(image, lang, psm, data_dir):
+    if not shutil.which("tesseract"):
+        import tesserocr
+        with tesserocr.PyTessBaseAPI(path=str(data_dir or BUNDLED_TESSDATA),
+                                     lang=lang, psm=psm) as api:
+            api.SetImage(image)
+            return clean(api.GetUTF8Text()), api.AllWordConfidences()
+    with tempfile.TemporaryDirectory(prefix="pdf-ocr-") as d:
+        img = Path(d) / "page.png"
+        image.save(img)
+        cmd = ["tesseract", str(img), str(Path(d) / "result")]
+        if data_dir:
+            cmd.extend(["--tessdata-dir", str(data_dir)])
+        cmd.extend(["-l", lang, "--psm", str(psm), "txt", "tsv"])
+        # Use a file prefix for both outputs, preserving Tesseract's line breaks.
+        subprocess.run(cmd, capture_output=True, timeout=180, check=True)
+        text = (Path(d) / "result.txt").read_text(encoding="utf-8")
+        rows = (Path(d) / "result.tsv").read_text(encoding="utf-8").splitlines()
+        scores = [float(row.split("\t")[10]) for row in rows if row.startswith("5\t")]
+        return clean(text), scores
+
+
+def ocr_page(page, lang, dpi, psm, data_dir, auto):
+    from PIL import Image
+    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    image.info["dpi"] = (dpi, dpi)
+    mode, boxes = layout(image, bool(set(lang.split("+")) & CJK)) if auto else ("manual", [])
+    if mode == "vertical" or psm == 5:
+        psm = 5
+        lang, data_dir = vertical_languages(lang, data_dir)
+    if boxes and psm == 3:
+        psm = 6
+    parts, scores = [], []
+    for box in boxes or [None]:
+        text, confidence = recognize(image.crop(box) if box else image, lang, psm, data_dir)
+        parts.append(text)
+        scores.extend(confidence)
+    retry = None
+    if psm == 5 and lang in {"chi_sim_vert", "chi_tra_vert"} and scores:
+        first = sum(scores)/len(scores)
+        if first < 80:
+            scale = .75 if lang == "chi_sim_vert" else 1.25
+            if image.width * image.height * scale**2 <= 30_000_000:
+                resized = image.resize((int(image.width*scale), int(image.height*scale)),
+                                       Image.Resampling.BICUBIC)
+                alternate, alt_scores = recognize(resized, lang, psm, data_dir)
+                second = sum(alt_scores)/len(alt_scores) if alt_scores else 0
+                retry = {"scale": scale, "initial_confidence": round(first, 1),
+                         "retry_confidence": round(second, 1), "selected": False,
+                         "disagreement": "".join(alternate.split()) != "".join(parts[0].split())}
+                if second >= first + 2 and meaningful(alternate) >= meaningful(parts[0]):
+                    parts, scores = [alternate], alt_scores
+                    retry["selected"] = True
+    mean = round(sum(scores)/len(scores), 1) if scores else None
+    info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": len(parts),
+            "low_confidence_words": sum(score < 50 for score in scores)}
+    if retry:
+        info["retry"] = retry
+    info["split_digits"] = any(re.search(r"\d[ \t]+\d|\d[ \t]*[.,][ \t]+\d", part) for part in parts)
+    info["review_required"] = bool(mode == "columns" or info["split_digits"]
+                                   or info["low_confidence_words"] or psm == 5)
+    return "\n\n".join(parts), info, any(meaningful(part) < 4 for part in parts)
+
+
+def request(url: str, method: str = "GET", data: bytes | None = None, headers: dict | None = None) -> bytes:
+    if not url.startswith("https://"):
+        raise ValueError("MinerU returned a non-HTTPS URL")
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        if not resp.geturl().startswith("https://"):
+            raise ValueError("MinerU redirected to a non-HTTPS URL")
+        return resp.read()
+
+
+def api(path: str, data: dict | None = None) -> dict:
+    body = None if data is None else json.dumps(data).encode()
+    raw = request(BASE + path, "GET" if data is None else "POST", body,
+                  {"Content-Type": "application/json"} if data is not None else None)
+    result = json.loads(raw)
+    if result.get("code") != 0:
+        raise RuntimeError(f"MinerU API error {result.get('code')}: {result.get('msg', 'unknown')}")
+    return result["data"]
+
+
+def cloud_parse(pdf: bytes, language: str, timeout: int) -> str:
+    result = api("/parse/file", {"file_name": "selected-pages.pdf", "language": language,
+          "is_ocr": True, "enable_table": True, "enable_formula": True})
+    task_id = result["task_id"]
+    if not re.fullmatch(r"[\w-]+", task_id):
+        raise ValueError("Invalid MinerU task ID")
+    request(result["file_url"], "PUT", pdf)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        status = api("/parse/" + task_id)
+        if status["state"] == "done":
+            md = clean(request(status["markdown_url"]).decode("utf-8"))
+            if not md:
+                raise RuntimeError("MinerU returned empty Markdown")
+            return md
+        if status["state"] == "failed":
+            raise RuntimeError(f"MinerU parsing failed: {status.get('err_msg', 'unknown')}")
+        time.sleep(3)
+    raise TimeoutError("MinerU parsing timed out")
+
+
+def subset_pdf(doc, nums: list[int]) -> bytes:
+    import fitz
+    with fitz.open() as out:
+        for n in nums:
+            out.insert_pdf(doc, from_page=n-1, to_page=n-1)
+        return out.tobytes(garbage=4, deflate=True)
+
+
+def groups(nums: list[int]):
+    current = []
+    for n in nums:
+        if current and (n != current[-1] + 1 or len(current) == MAX_CHUNK):
+            yield current
+            current = []
+        current.append(n)
+    if current:
+        yield current
+
+
+def cloud_chunks(doc, nums):
+    blob = subset_pdf(doc, nums)
+    if len(blob) <= LIMIT:
+        yield nums, blob
+    elif len(nums) > 1:
+        mid = len(nums) // 2
+        yield from cloud_chunks(doc, nums[:mid])
+        yield from cloud_chunks(doc, nums[mid:])
+    else:
+        yield nums, None
+
+
+def page_label(nums: list[int]) -> str:
+    return str(nums[0]) if len(nums) == 1 else f"{nums[0]}–{nums[-1]}"
+
+
+def write_atomic(path: Path, value: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        f.write(value)
+        tmp = Path(f.name)
+    tmp.replace(path)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("pdf", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--pages", help="1-based page selection, e.g. 1-3,6")
+    p.add_argument("--ocr-lang", default="eng", help="Tesseract languages, e.g. jpn+eng")
+    p.add_argument("--tessdata-dir", type=Path, help="Optional custom directory of trusted Tesseract language data")
+    p.add_argument("--dpi", type=int, default=300)
+    p.add_argument("--vertical", action="store_true", help="Right-to-left vertical CJK text, PSM 5")
+    p.add_argument("--psm", type=int, help="Tesseract page segmentation mode; default 6 for Japanese/Chinese, otherwise 3")
+    p.add_argument("--min-chars", type=int, default=30, help="Minimum native characters for weak mixed-layer warning")
+    p.add_argument("--force-ocr", action="store_true")
+    p.add_argument("--no-ocr", action="store_true")
+    p.add_argument("--allow-mineru", action="store_true", help="Explicitly authorized cloud upload for unresolved pages")
+    p.add_argument("--mineru-language", default="japan")
+    p.add_argument("--mineru-timeout", type=int, default=300)
+    p.add_argument("--refresh", action="store_true")
+    a = p.parse_args()
+    if a.pdf.resolve() == a.out.resolve() or a.out.suffix.lower() != ".md":
+        p.error("--out must be a separate .md file")
+    if not 100 <= a.dpi <= 600 or a.min_chars < 1:
+        p.error("Invalid DPI or min-chars")
+    if a.no_ocr and a.force_ocr:
+        p.error("--no-ocr and --force-ocr are incompatible")
+    import fitz
+    source_hash = digest(a.pdf)
+    manifest_path = a.out.with_suffix(a.out.suffix + ".json")
+    required = set(a.ocr_lang.split("+"))
+    if a.vertical and a.psm is not None:
+        p.error("--vertical and --psm are incompatible")
+    psm = 5 if a.vertical else a.psm if a.psm is not None else (6 if required & {"jpn", "chi_sim", "chi_tra"} else 3)
+    data_dir = a.tessdata_dir
+    data_source = "custom" if data_dir else "system"
+    available = tesseract_languages(data_dir) if not a.no_ocr else set()
+    # Prefer the consistently available bundled data when any requested pack is missing.
+    if not a.no_ocr and not data_dir and not required.issubset(available) and BUNDLED_TESSDATA.is_dir():
+        bundled = tesseract_languages(BUNDLED_TESSDATA)
+        if required.issubset(bundled):
+            data_dir, data_source, available = BUNDLED_TESSDATA, "bundled", bundled
+    if not a.no_ocr and not shutil.which("tesseract") and not data_dir:
+        data_dir, data_source = BUNDLED_TESSDATA, "bundled"
+    missing = sorted(required - available)
+    with fitz.open(str(a.pdf)) as doc:
+        if not doc.is_pdf:
+            p.error("Input is not a PDF")
+        if doc.needs_pass:
+            p.error("Password-protected PDF: obtain authorized unlocked copy")
+        selected = parse_pages(a.pages, len(doc))
+        visual = inventory(doc, selected, a.out.with_suffix(".visual"), source_hash, a.refresh)
+        visual_pages = {item["page"]: item for item in
+                        json.loads(Path(visual["inventory"]).read_text(encoding="utf-8"))["pages"]}
+        settings = {"version": VERSION, "auto_layout": a.psm is None and not a.vertical,
+                    "engine": shutil.which("tesseract") or "tesserocr",
+                    "data_dir": str(data_dir.resolve()) if data_dir else None, "pages": selected, "ocr_lang": a.ocr_lang,
+                    "dpi": a.dpi, "psm": psm, "min_chars": a.min_chars, "force_ocr": a.force_ocr,
+                    "no_ocr": a.no_ocr, "missing_languages": missing, "tessdata_source": data_source, "allow_mineru": a.allow_mineru,
+                    "mineru_language": a.mineru_language}
+        if not a.refresh and a.out.is_file() and manifest_path.is_file():
+            try:
+                cached = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if (cached["source_sha256"] == source_hash and cached["settings"] == settings
+                        and not cached["unresolved_pages"] and cached["markdown_sha256"] == digest(a.out)):
+                    print(json.dumps({"cache_hit": True, "markdown": str(a.out), "manifest": str(manifest_path),
+                                      "methods": cached["methods"], "unresolved_pages": [], "visual": visual}, ensure_ascii=False))
+                    return
+            except (OSError, ValueError, KeyError):
+                pass
+        records = {}
+        for n in selected:
+            page = doc[n-1]
+            native = clean(page.get_text("text", sort=True))
+            count = meaningful(native)
+            features = visual_pages[n]
+            mixed = count > 0 and bool(features["image_count"] or "image_detection_failed" in features["reasons"])
+
+            needs = a.force_ocr or count == 0 or mixed
+            if not needs:
+                records[n] = {"method": "text", "text": native, "note": ""}
+                continue
+            note = ""
+            info = None
+            if a.no_ocr:
+                note = "OCR disabled"
+            elif missing:
+                note = "Local OCR language packs unavailable: " + ", ".join(missing)
+            else:
+                try:
+                    ocr, info, weak = ocr_page(page, a.ocr_lang, a.dpi, psm, data_dir, a.psm is None and not a.vertical)
+                    if weak or info["mean_word_confidence"] is None or info["mean_word_confidence"] < 50:
+                        note = "Insufficient or low-confidence OCR; inspect original."
+                    else:
+                        content = ocr
+                        if mixed and count < a.min_chars:
+                            info["weak_native_layer"] = True
+                        if mixed and native not in ocr:
+                            content = native + "\n\n[Full-page OCR; possible overlap]\n" + ocr
+                        records[n] = {"method": "ocr", "text": content, "ocr": info,
+                                      "note": "OCR; verify important details against original."}
+                        if info.get("retry", {}).get("disagreement"):
+                            records[n]["note"] += " OCR passes disagree; inspect this page."
+                        continue
+                except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+                    note = "Local OCR failed: " + type(exc).__name__
+            records[n] = {"method": "unresolved", "text": native, "note": note, "ocr": info}
+            if info and ocr:
+                records[n]["text"] += "\n\n[Unverified OCR]\n" + ocr
+        unresolved = [n for n in selected if records[n]["method"] == "unresolved"]
+        if a.allow_mineru and unresolved:
+            # Only unresolved selected pages are included in the uploaded derivative.
+            for group in groups(unresolved):
+                for nums, blob in cloud_chunks(doc, group):
+                    try:
+                        if blob is None:
+                            raise ValueError("Single page exceeds 10 MB")
+                        md = cloud_parse(blob, a.mineru_language, a.mineru_timeout)
+                        for n in nums:
+                            records[n]["method"] = "mineru"
+                            records[n]["note"] = "Cloud OCR; verify important details. Page boundaries within this chunk are not asserted."
+                            records[n]["cloud_pages"] = nums
+                        records[nums[0]]["cloud_text"] = md
+                    except Exception as exc:
+                        # Don't print signed URLs, upload responses or extracted content.
+                        for n in nums:
+                            records[n]["note"] += "; MinerU unavailable/failed (" + type(exc).__name__ + ")"
+                        # Avoid repeatedly hitting unavailable or rate-limited network.
+                        break
+                else:
+                    continue
+                break
+        parts = ["# PDF extracted content", f"Source: {a.pdf.name}", f"SHA-256: {source_hash}",
+                 "Page numbers are original PDF page numbers (1-based). OCR and extracted layout may be imperfect."]
+        offsets = {}
+        for n in selected:
+            r = records[n]
+            start = len(parts)
+            if r["method"] == "mineru":
+                if "cloud_text" in r:
+                    parts.extend([f"## PDF pages {page_label(r['cloud_pages'])} — MinerU", r["note"], r["cloud_text"]])
+                    offsets[n] = (start, len(parts))
+                continue
+            parts.append(f"## PDF page {n} — {r['method']}")
+            if r["note"]:
+                parts.append(f"[{r['note']}]")
+            parts.append(r["text"] or "[No reliable text extracted; inspect the original page if relevant.]")
+            offsets[n] = (start, len(parts))
+        # Index character offsets in normalized UTF-8 text, independent of PDF headings.
+        positions = [0]
+        for part in parts:
+            positions.append(positions[-1] + len(part) + 2)
+        write_atomic(a.out, "\n\n".join(parts) + "\n")
+        methods = {m: sum(records[n]["method"] == m for n in selected) for m in ("text", "ocr", "mineru", "unresolved")}
+        unresolved = [n for n in selected if records[n]["method"] == "unresolved"]
+        manifest = {"source_sha256": source_hash, "source_name": a.pdf.name, "source_pages": len(doc),
+                    "markdown_sha256": digest(a.out), "settings": settings, "methods": methods,
+                    "unresolved_pages": unresolved,
+                    "pages": [{"page": n, "method": records[n]["method"], "note": records[n]["note"],
+                               **({"span": [positions[offsets[n][0]], positions[offsets[n][1]]-2]} if n in offsets else {}),
+                               **({"ocr": records[n]["ocr"]} if records[n].get("ocr") else {}),
+                               **({"cloud_pages": records[n]["cloud_pages"]} if "cloud_pages" in records[n] else {})}
+                              for n in selected]}
+        write_atomic(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        print(json.dumps({"cache_hit": False, "markdown": str(a.out), "manifest": str(manifest_path),
+                          "methods": methods, "unresolved_pages": unresolved,
+                          "missing_ocr_languages": missing, "tessdata_source": data_source, "visual": visual}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
+
+
+
