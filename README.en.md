@@ -1,0 +1,39 @@
+# PDF preprocessing
+
+[日本語](README.md) · [简体中文](README.zh-CN.md) · [Validation](validation.en.md) · [Known issues](https://github.com/Jerry30831/pdf-preprocessing/issues)
+
+This Codex skill extracts text locally, runs OCR on scanned and mixed pages, and locates charts and tables. It keeps original page numbers and coordinates. It supports English, Japanese, Simplified Chinese and Traditional Chinese. The default workflow makes no document uploads. Only use the optional MinerU fallback with explicit permission for the document.
+
+## Install and update
+
+Use Python 3.10+ and Tesseract on PATH, or install the Python binding with `python -m pip install tesserocr==2.13.0`. Download the [distribution](pdf-preprocessing.zip) and extract it, or clone this repository and run the following from its root for the latest source:
+
+```sh
+git clone https://github.com/Jerry30831/pdf-preprocessing.git
+cd pdf-preprocessing
+python -m pip install -r requirements.txt
+python prepare.py --out work/build
+cd work/build
+python tests/smoke.py
+python benchmarks/layout.py
+```
+
+For updates, run `git pull --ff-only` at the repository root and build to a fresh directory using `python prepare.py --out work/next`. The builder uses the current scripts and checks the bundled ZIP and language model hashes. Copy the resulting `skill/pdf-preprocessing` to your Codex skills directory after backing up any existing installation. The build never overwrites an existing directory.
+
+## Use
+
+From the extracted project or build directory:
+
+```sh
+python skill/pdf-preprocessing/scripts/preprocess.py input.pdf --out work/input.md --ocr-lang eng
+python skill/pdf-preprocessing/scripts/search.py work/input.md "temperature" --limit 8
+python skill/pdf-preprocessing/scripts/visual_inventory.py input.pdf --outdir work/input.visual --detail-pages 2,5
+```
+
+Use `jpn+eng`, `chi_sim+eng` or `chi_tra+eng` for Japanese, Simplified or Traditional Chinese. Use `--pages 3-8,12` for selected pages and `--vertical` for known vertical writing. For irregular layouts compare `--psm 3` and `--psm 6` with separate outputs. Use `--refresh` after changing models. Avoid concurrent writes to one output.
+
+Check unresolved pages, low confidence, split digits and potentially overlapping native/OCR text in the manifest. Inspect relevant overview sheets and full pages when crops omit context. Verify quotes, units and figures against the original. Search excerpts are normalized.
+
+## Contribute
+
+See [validation](validation.en.md) and [open issues](https://github.com/Jerry30831/pdf-preprocessing/issues). Chinese OCR can drop characters, distant legends may fall outside crops, and full-width headings can obscure column boundaries. Please reproduce a case with synthetic data, edit the root sources, rebuild into a new directory, run the smoke test and benchmark, and submit a pull request with before/after results. Never attach private files. The project license is pending. The language data retain their Apache 2.0 license. Review PyMuPDF's AGPL or commercial terms separately.
