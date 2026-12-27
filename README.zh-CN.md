@@ -1,12 +1,14 @@
 # PDF 预处理
 
+社区版继续免费提供所有现有的 Codex 和 CLI 功能。Pro 是计划中的付费桌面应用，采用同一处理引擎。 [Roadmap / 开发计划 / 開発方針](ROADMAP.md) · [Dependencies / 依赖 / 依存関係](DEPENDENCIES.md) · [AGPL-3.0](LICENSE)
+
 [日本語](README.md) · [English](README.en.md) · [测试记录](validation.zh-CN.md) · [已知问题](https://github.com/Jerry30831/pdf-preprocessing/issues)
 
 这个 Codex 技能在本地提取 PDF 文字，对扫描件和图文混合页面进行 OCR，并定位图表，保留原页码和坐标。支持英语、日语、简体中文和繁体中文。默认在本地处理文件。只有明确获得该文件的上传许可后，才能使用可选的 MinerU 云端处理。
 
 ## 安装与更新
 
-使用 Python 3.10 以上版本，安装 Tesseract 并将其加入 PATH，或运行 `python -m pip install tesserocr==2.13.0` 安装 Python 绑定。可以下载并解压 [发布包](pdf-preprocessing.zip)，也可以通过以下命令从仓库最新源码构建。
+使用 Python 3.10 以上版本，安装 Tesseract 并将其加入 PATH，或运行 `python -m pip install tesserocr==2.13.0` 安装 Python 绑定。可以下载并解压 [发布包](pdf-preprocessing-agpl.zip)，也可以通过以下命令从仓库最新源码构建。
 
 ```sh
 git clone https://github.com/Jerry30831/pdf-preprocessing.git
@@ -15,6 +17,7 @@ python -m pip install -r requirements.txt
 python prepare.py --out work/build
 cd work/build
 python tests/smoke.py
+python tests/regressions.py
 python benchmarks/layout.py
 ```
 
@@ -36,4 +39,4 @@ python skill/pdf-preprocessing/scripts/visual_inventory.py input.pdf --outdir wo
 
 ## 参与改进
 
-参考[测试记录](validation.zh-CN.md)和[问题列表](https://github.com/Jerry30831/pdf-preprocessing/issues)。已知问题包括中文错字漏字、远离图表的图例被裁掉、跨栏标题影响分栏。请用合成样本复现，在仓库根目录修改源码，重新构建并运行测试，在拉取请求中提供修改前后的结果。请勿上传私人资料。项目许可证尚未确定。语言模型保留 Apache 2.0 许可证，PyMuPDF 的 AGPL 或商业许可条款需单独确认。
+参考[测试记录](validation.zh-CN.md)和[问题列表](https://github.com/Jerry30831/pdf-preprocessing/issues)。已知问题包括中文错字漏字和数字被空格拆开。回归测试涵盖远离图表的图例和跨栏标题。请用合成样本复现，在仓库根目录修改源码，重新构建并运行测试，在拉取请求中提供修改前后的结果。请勿上传私人资料。项目原创代码和文档采用 [GNU AGPL-3.0-only](LICENSE) 许可证。语言模型保留 Apache 2.0 许可证，PyMuPDF 的 AGPL 或商业许可条款需单独确认。

@@ -27,3 +27,5 @@ One region included the chart axes, legend, both arrow endpoints, values, units 
 ## Limits
 
 These results describe the synthetic samples. Handwriting, mixed writing directions, complex formulas, model accuracy on chart questions and comparisons with native PDF ingestion remain untested. Check critical quotations, numerical values and diagram interpretation against the source.
+
+The Community follow-up switched a detached legend case to full-page review. An English two-column sample yielded one heading, seven left rows, then seven right rows. The nine default cases retained the reported final CERs, 9/9 column orders and 90/90 number/unit pairs.

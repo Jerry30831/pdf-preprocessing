@@ -1,12 +1,14 @@
 # PDF preprocessing
 
+Community Edition keeps all existing features free for Codex and CLI users. Pro is a proposed paid desktop app using the same engine. [Roadmap / 开发计划 / 開発方針](ROADMAP.md) · [Dependencies / 依赖 / 依存関係](DEPENDENCIES.md) · [AGPL-3.0](LICENSE)
+
 [日本語](README.md) · [简体中文](README.zh-CN.md) · [Validation](validation.en.md) · [Known issues](https://github.com/Jerry30831/pdf-preprocessing/issues)
 
 This Codex skill extracts text locally, runs OCR on scanned and mixed pages, and locates charts and tables. It keeps original page numbers and coordinates. It supports English, Japanese, Simplified Chinese and Traditional Chinese. The default workflow makes no document uploads. Only use the optional MinerU fallback with explicit permission for the document.
 
 ## Install and update
 
-Use Python 3.10+ and Tesseract on PATH, or install the Python binding with `python -m pip install tesserocr==2.13.0`. Download the [distribution](pdf-preprocessing.zip) and extract it, or clone this repository and run the following from its root for the latest source:
+Use Python 3.10+ and Tesseract on PATH, or install the Python binding with `python -m pip install tesserocr==2.13.0`. Download the [distribution](pdf-preprocessing-agpl.zip) and extract it, or clone this repository and run the following from its root for the latest source:
 
 ```sh
 git clone https://github.com/Jerry30831/pdf-preprocessing.git
@@ -15,6 +17,7 @@ python -m pip install -r requirements.txt
 python prepare.py --out work/build
 cd work/build
 python tests/smoke.py
+python tests/regressions.py
 python benchmarks/layout.py
 ```
 
@@ -36,4 +39,4 @@ Check unresolved pages, low confidence, split digits and potentially overlapping
 
 ## Contribute
 
-See [validation](validation.en.md) and [open issues](https://github.com/Jerry30831/pdf-preprocessing/issues). Chinese OCR can drop characters, distant legends may fall outside crops, and full-width headings can obscure column boundaries. Please reproduce a case with synthetic data, edit the root sources, rebuild into a new directory, run the smoke test and benchmark, and submit a pull request with before/after results. Never attach private files. The project license is pending. The language data retain their Apache 2.0 license. Review PyMuPDF's AGPL or commercial terms separately.
+See [validation](validation.en.md) and [open issues](https://github.com/Jerry30831/pdf-preprocessing/issues). Chinese OCR can drop characters or split digits. The regression tests cover detached legends and spanning headings. Please reproduce a case with synthetic data, edit the root sources, rebuild into a new directory, run the smoke test and benchmark, and submit a pull request with before/after results. Never attach private files. The project code and documentation are licensed under [GNU AGPL-3.0-only](LICENSE). The language data retain their Apache 2.0 license. Review PyMuPDF's AGPL or commercial terms separately.

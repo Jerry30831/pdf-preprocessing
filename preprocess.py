@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 7
+VERSION = 8
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -101,7 +101,38 @@ def layout(image, cjk):
                 all(b[3]-b[1] > max(h*.16, 4*(b[2]-b[0])) for b in bounds) and
                 min(b[3] for b in bounds)-max(b[1] for b in bounds) > h*.12):
             return "vertical", []
-    # Use full-height gutters only. A title crossing a gutter prevents splitting.
+    # A single short heading may span the gutters. Split only across a
+    # clear horizontal gap and retain the entire heading once.
+    lines = ink_runs(ink.getprojection()[1], max(1, h//250))
+    if len(lines) >= 4:
+        top, bottom = lines[0]
+        following = lines[1][0]
+        if bottom < h*.22 and following-bottom >= h*.025 and bottom-top < h*.08:
+            heading = ink.crop((0, top, w, bottom))
+            head = heading.getbbox()
+            head_runs = ink_runs(heading.getprojection()[0], round(w*.027))
+            if head and head[2]-head[0] > w*.5 and len(head_runs) == 1:
+                body = ink.crop((0, following, w, h))
+                columns = column_spans(body, w, h)
+                if columns and all(head[0] < a[1] and head[2] > b[0]
+                                   for a,b in zip(columns, columns[1:])):
+                    split = round((bottom+following)*height/(2*h))
+                    cuts = column_cuts(columns, width, w)
+                    return "heading_columns", [(0, 0, width, split)] + [
+                        (a, split, b, height) for a,b in zip(cuts, cuts[1:])]
+    spans = column_spans(ink, w, h)
+    if not spans:
+        return "page", []
+    cuts = column_cuts(spans, width, w)
+    return "columns", [(a, 0, b, height) for a,b in zip(cuts, cuts[1:])]
+
+
+def column_cuts(spans, width, w):
+    return [0] + [round((a[1]+b[0])*width/(2*w)) for a,b in zip(spans, spans[1:])] + [width]
+
+
+def column_spans(ink, w, h):
+    projection = ink.getprojection()[0]
     spans = ink_runs(projection, round(w*.027))
     # A detached right-aligned value can create a gap wider than the gutter.
     # Group repeated text/value pairs before measuring column boundaries.
@@ -110,13 +141,12 @@ def layout(image, cjk):
         if all(a[1]-a[0] >= w*.12 and b[1]-b[0] < w*.12 for a, b in pairs):
             spans = [(a[0], b[1]) for a, b in pairs]
     if not 2 <= len(spans) <= 5:
-        return "page", []
+        return []
     for a, b in spans:
-        bounds = ink.crop((a, 0, b, h)).getbbox()
+        bounds = ink.crop((a, 0, b, ink.height)).getbbox()
         if b-a < w*.12 or bounds[3]-bounds[1] < h*.12:
-            return "page", []
-    cuts = [0] + [round((a[1]+b[0])*width/(2*w)) for a,b in zip(spans, spans[1:])] + [width]
-    return "columns", [(a, 0, b, height) for a,b in zip(cuts, cuts[1:])]
+            return []
+    return spans
 
 
 def vertical_languages(lang, data_dir):
@@ -164,8 +194,9 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
     if boxes and psm == 3:
         psm = 6
     parts, scores = [], []
-    for box in boxes or [None]:
-        text, confidence = recognize(image.crop(box) if box else image, lang, psm, data_dir)
+    for index, box in enumerate(boxes or [None]):
+        region_psm = 7 if mode == "heading_columns" and index == 0 else psm
+        text, confidence = recognize(image.crop(box) if box else image, lang, region_psm, data_dir)
         parts.append(text)
         scores.extend(confidence)
     retry = None
@@ -185,12 +216,12 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
                     parts, scores = [alternate], alt_scores
                     retry["selected"] = True
     mean = round(sum(scores)/len(scores), 1) if scores else None
-    info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": len(parts),
+    info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": len(parts) - int(mode == "heading_columns"),
             "low_confidence_words": sum(score < 50 for score in scores)}
     if retry:
         info["retry"] = retry
     info["split_digits"] = any(re.search(r"\d[ \t]+\d|\d[ \t]*[.,][ \t]+\d", part) for part in parts)
-    info["review_required"] = bool(mode == "columns" or info["split_digits"]
+    info["review_required"] = bool(boxes or info["split_digits"]
                                    or info["low_confidence_words"] or psm == 5)
     return "\n\n".join(parts), info, any(meaningful(part) < 4 for part in parts)
 
@@ -297,18 +328,28 @@ def main():
     p.add_argument("--mineru-timeout", type=int, default=300)
     p.add_argument("--refresh", action="store_true")
     a = p.parse_args()
-    if a.pdf.resolve() == a.out.resolve() or a.out.suffix.lower() != ".md":
-        p.error("--out must be a separate .md file")
-    if not 100 <= a.dpi <= 600 or a.min_chars < 1:
-        p.error("Invalid DPI or min-chars")
-    if a.no_ocr and a.force_ocr:
-        p.error("--no-ocr and --force-ocr are incompatible")
+    try:
+        result = process_pdf(**vars(a))
+    except ValueError as exc:
+        p.error(str(exc))
+    print(json.dumps(result, ensure_ascii=False))
+
+
+def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_dir=None,
+                dpi=300, vertical=False, psm=None, min_chars=30, force_ocr=False,
+                no_ocr=False, allow_mineru=False, mineru_language="japan",
+                mineru_timeout=300, refresh=False):
+    """Run the shared engine and return a summary. Cloud fallback is opt-in."""
     import fitz
+    a = argparse.Namespace(**locals())
+    a.pdf, a.out = Path(pdf), Path(out)
+    if a.pdf.resolve() == a.out.resolve() or a.out.suffix.lower() != ".md":
+        raise ValueError("Output must be a separate .md file")
+    if not 100 <= dpi <= 600 or min_chars < 1 or (no_ocr and force_ocr) or (vertical and psm is not None):
+        raise ValueError("Invalid OCR settings")
     source_hash = digest(a.pdf)
     manifest_path = a.out.with_suffix(a.out.suffix + ".json")
     required = set(a.ocr_lang.split("+"))
-    if a.vertical and a.psm is not None:
-        p.error("--vertical and --psm are incompatible")
     psm = 5 if a.vertical else a.psm if a.psm is not None else (6 if required & {"jpn", "chi_sim", "chi_tra"} else 3)
     data_dir = a.tessdata_dir
     data_source = "custom" if data_dir else "system"
@@ -323,9 +364,9 @@ def main():
     missing = sorted(required - available)
     with fitz.open(str(a.pdf)) as doc:
         if not doc.is_pdf:
-            p.error("Input is not a PDF")
+            raise ValueError("Input is not a PDF")
         if doc.needs_pass:
-            p.error("Password-protected PDF: obtain authorized unlocked copy")
+            raise ValueError("Password-protected PDF: obtain authorized unlocked copy")
         selected = parse_pages(a.pages, len(doc))
         visual = inventory(doc, selected, a.out.with_suffix(".visual"), source_hash, a.refresh)
         visual_pages = {item["page"]: item for item in
@@ -341,9 +382,8 @@ def main():
                 cached = json.loads(manifest_path.read_text(encoding="utf-8"))
                 if (cached["source_sha256"] == source_hash and cached["settings"] == settings
                         and not cached["unresolved_pages"] and cached["markdown_sha256"] == digest(a.out)):
-                    print(json.dumps({"cache_hit": True, "markdown": str(a.out), "manifest": str(manifest_path),
-                                      "methods": cached["methods"], "unresolved_pages": [], "visual": visual}, ensure_ascii=False))
-                    return
+                    return {"cache_hit": True, "markdown": str(a.out), "manifest": str(manifest_path),
+                                      "methods": cached["methods"], "unresolved_pages": [], "visual": visual}
             except (OSError, ValueError, KeyError):
                 pass
         records = {}
@@ -440,13 +480,14 @@ def main():
                                **({"cloud_pages": records[n]["cloud_pages"]} if "cloud_pages" in records[n] else {})}
                               for n in selected]}
         write_atomic(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-        print(json.dumps({"cache_hit": False, "markdown": str(a.out), "manifest": str(manifest_path),
+        return {"cache_hit": False, "markdown": str(a.out), "manifest": str(manifest_path),
                           "methods": methods, "unresolved_pages": unresolved,
-                          "missing_ocr_languages": missing, "tessdata_source": data_source, "visual": visual}, ensure_ascii=False))
+                          "missing_ocr_languages": missing, "tessdata_source": data_source, "visual": visual}
 
 
 if __name__ == "__main__":
     main()
+
 
 
 

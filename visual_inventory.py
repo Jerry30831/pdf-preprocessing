@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = 3
+VERSION = 4
 
 
 def digest(path):
@@ -43,8 +43,9 @@ def regions(page, images, paths, reasons):
                                       for r in reasons)):
         return []
     boxes = [fitz.Rect(i["bbox"]) for i in images] + [fitz.Rect(p["rect"]) for p in paths]
-    labels = [fitz.Rect(line["bbox"]) for block in page.get_text("dict", flags=0)["blocks"]
-              for line in block.get("lines", [])]
+    lines = [line for block in page.get_text("dict", flags=0)["blocks"]
+             for line in block.get("lines", [])]
+    labels = [fitz.Rect(line["bbox"]) for line in lines]
     if not boxes or any(path.get("width", 0) and path["width"] > 8 for path in paths):
         return []
     if len(labels) > 300 or any(len(path["items"]) > 200 for path in paths):
@@ -82,6 +83,12 @@ def regions(page, images, paths, reasons):
         return []
     if len(result) > 6 or sum(fitz.Rect(r).get_area() for r in result) > bounds.get_area() * 0.7:
         return []
+    # A distant legend may be semantically linked even without a leader line.
+    for line in lines:
+        text = "".join(span["text"] for span in line["spans"]).strip()
+        if re.match(r"^(?:legend\b|凡例|图例|圖例)", text, re.I):
+            if not any(fitz.Rect(r).contains(fitz.Rect(line["bbox"])) for r in result):
+                return []
     # A detached short label near a figure is ambiguous. Keep the full page.
     for label in labels:
         if any((fitz.Rect(r) + (-32,-32,32,32)).intersects(label) and

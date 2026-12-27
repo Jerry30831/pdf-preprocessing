@@ -1,8 +1,12 @@
 # PDF preprocessing
 
-[English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](#日本語) · [Download ZIP / 下载 / ダウンロード](pdf-preprocessing.zip) · [Known issues / 已知问题 / 既知の問題](#known-issues)
+Community Edition は無料の Codex スキルと CLI として全機能を維持します。Pro は同じエンジンを使う有料デスクトップアプリの構想です。 [Roadmap / 开发计划 / 開発方針](ROADMAP.md) · [Dependencies / 依赖 / 依存関係](DEPENDENCIES.md) · [AGPL-3.0](LICENSE)
+
+[English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](#日本語) · [Download ZIP / 下载 / ダウンロード](pdf-preprocessing-agpl.zip) · [Known issues / 已知问题 / 既知の問題](#known-issues)
 
 **Validation / 测试记录 / 検証記録** — [English](validation.en.md) · [简体中文](validation.zh-CN.md) · [日本語](validation.md)
+
+**License / 许可证 / ライセンス** — [GNU AGPL-3.0-only](LICENSE) · Tesseract language data / 语言数据 / 言語データ — Apache-2.0
 
 ## Known issues
 
@@ -23,17 +27,18 @@ On the synthetic samples, Chinese OCR sometimes drops or substitutes characters.
 - **中文** — 请运行下面的测试，在 [问题 #1](https://github.com/Jerry30831/pdf-preprocessing/issues/1) 中提供预期文字、识别结果、字体、分辨率、OCR 版本和排版。其他问题请[新建 Issue](https://github.com/Jerry30831/pdf-preprocessing/issues/new)。请勿上传私人资料。
 - **日本語** — 下のテストを実行し、期待する文字列、実際の出力、フォント、解像度、OCR のバージョン、レイアウトを [Issue #1](https://github.com/Jerry30831/pdf-preprocessing/issues/1) に共有してください。別の不具合は [新しい Issue](https://github.com/Jerry30831/pdf-preprocessing/issues/new) へ。個人資料の添付は避けてください。
 
-**Other reports / 其他问题 / その他の課題**
+**Regression tests / 回归测试 / 修正済みの再現例**
 
 - [#2 Detached legends / 图例被裁掉 / 離れた凡例の欠落](https://github.com/Jerry30831/pdf-preprocessing/issues/2)
 - [#3 Full-width headings / 跨栏标题 / 見出し付き段組み](https://github.com/Jerry30831/pdf-preprocessing/issues/3)
+
 - [#4 Split digits / 数字被空格拆开 / 数値途中の空白](https://github.com/Jerry30831/pdf-preprocessing/issues/4) — needs retesting / 待复测 / 再検証募集中
 
 ## English
 
 This Codex skill extracts PDF text locally, runs OCR for scans and mixed pages, and locates charts and tables for inspection. It preserves page numbers and coordinates. English, Japanese, Simplified Chinese and Traditional Chinese are supported. Check key quotations, numbers and units against the original. Dense diagrams and ambiguous layouts may require full-page inspection. Handwriting, mixed vertical and horizontal text, and complex formulas need further testing.
 
-**Setup.** Download and extract the [ZIP](pdf-preprocessing.zip). Run the commands below from the extracted project directory. The ZIP includes the skill, language models, tests and benchmarks. For the latest source, run `python prepare.py --out work/build` from the repository root. For Codex, install the extracted skill/pdf-preprocessing directory in your skills folder.
+**Setup.** Download and extract the [ZIP](pdf-preprocessing-agpl.zip). Run the commands below from the extracted project directory. The ZIP includes the skill, language models, tests and benchmarks. For the latest source, run `python prepare.py --out work/build` from the repository root. For Codex, install the extracted skill/pdf-preprocessing directory in your skills folder.
 
 Use Python 3.10+ with Tesseract on PATH or install the Python binding with `python -m pip install tesserocr==2.13.0`. The default workflow runs locally. Only enable the optional MinerU upload with explicit permission for the document. See the [validation report in Japanese](validation.md).
 
@@ -41,7 +46,7 @@ Use Python 3.10+ with Tesseract on PATH or install the Python binding with `pyth
 
 这个 Codex 技能在本地提取 PDF 文字，对扫描件和图文混合页面进行 OCR，并定位图表，保留原页码和坐标。支持简体中文、繁体中文、日语和英语。请对照原文核实重要引文、数字和单位。密集图表或布局不明确时需要查看整页。手写内容、横竖混排和复杂公式仍需更多测试。
 
-**安装。** 下载并解压 [ZIP](pdf-preprocessing.zip)，在解压后的项目目录中执行下方命令。压缩包包含技能、语言模型、测试和基准脚本。获取最新源码后，在仓库根目录运行 `python prepare.py --out work/build`。使用 Codex 时，将解压后的 skill/pdf-preprocessing 放入技能目录。
+**安装。** 下载并解压 [ZIP](pdf-preprocessing-agpl.zip)，在解压后的项目目录中执行下方命令。压缩包包含技能、语言模型、测试和基准脚本。获取最新源码后，在仓库根目录运行 `python prepare.py --out work/build`。使用 Codex 时，将解压后的 skill/pdf-preprocessing 放入技能目录。
 
 需要 Python 3.10 以上版本和 Tesseract，也可以用 `python -m pip install tesserocr==2.13.0` 安装 Python 绑定。默认在本地处理，只有在明确获得文件上传许可后才启用 MinerU。查看[日文测试记录](validation.md)。
 
@@ -50,6 +55,7 @@ Use Python 3.10+ with Tesseract on PATH or install the Python binding with `pyth
 ```sh
 python -m pip install -r requirements.txt
 python tests/smoke.py
+python tests/regressions.py
 python skill/pdf-preprocessing/scripts/preprocess.py input.pdf --out work/input.md --ocr-lang chi_sim+eng
 python benchmarks/layout.py
 ```
@@ -60,7 +66,7 @@ python benchmarks/layout.py
 
 Codex 向けのローカル PDF 前処理スキルです。日本語・中国語・英語の OCR、ページ単位の検索、図表の切り出しを組み合わせて、原本のページ番号と座標を保持します。
 
-[配布 ZIP](pdf-preprocessing.zip) · [検証記録](validation.md)
+[配布 ZIP](pdf-preprocessing-agpl.zip) · [検証記録](validation.md)
 
 ## 導入
 
@@ -68,7 +74,7 @@ Codex 向けのローカル PDF 前処理スキルです。日本語・中国語
 
 ## 最新版の取得と修正の提案
 
-配布 ZIP は初回公開時のスナップショットです。最新版を試す場合は、以下の手順で公開ソースから組み立てます。ビルドは既存の出力先を上書きせず、ZIP と言語モデルのハッシュを照合します。
+配布 ZIP は AGPL-3.0 のライセンス文を含むスナップショットです。最新版を試す場合は、以下の手順で公開ソースから組み立てます。ビルドは既存の出力先を上書きせず、ZIP と言語モデルのハッシュを照合します。
 
 ```sh
 git clone https://github.com/Jerry30831/pdf-preprocessing.git
@@ -76,6 +82,7 @@ cd pdf-preprocessing
 python -m pip install -r requirements.txt
 python prepare.py --out work/build
 python work/build/tests/smoke.py
+python work/build/tests/regressions.py
 python work/build/benchmarks/layout.py
 ```
 
@@ -90,6 +97,7 @@ Python 3.10 以上、Tesseract 本体、Python 依存パッケージが必要で
 ```sh
 python -m pip install -r requirements.txt
 python tests/smoke.py
+python tests/regressions.py
 python skill/pdf-preprocessing/scripts/preprocess.py input.pdf --out work/input.md --ocr-lang jpn+eng
 python benchmarks/measure.py input.pdf work/input.md
 ```
@@ -100,7 +108,7 @@ python benchmarks/measure.py input.pdf work/input.md
 
 ## データ管理
 
-個人的な PDF・抽出結果・画像・認証情報や private ディレクトリは公開しないでください。Tesseract 言語モデルの原ライセンスとチェックサムを保持しています。スキル自体の公開ライセンスは未決定です。PyMuPDF 等の依存関係のライセンスも公開前に確認してください。
+個人的な PDF・抽出結果・画像・認証情報や private ディレクトリは公開しないでください。Tesseract 言語モデルの原ライセンスとチェックサムを保持しています。
 
 ## 追加機能
 
@@ -120,7 +128,7 @@ python benchmarks/synthetic.py
 
 ## ライセンス
 
-同梱した tessdata の LICENSE と SHA256SUMS を保持してください。PyMuPDF の AGPL または商用ライセンスの条件を確認し、依存関係のライセンス表を整備してください。
+本プロジェクトの独自コードと文書は [GNU AGPL-3.0-only](LICENSE) で提供します。同梱の Tesseract 言語データは Apache-2.0 のままです。PyMuPDF には AGPL または商用ライセンスの条件が別途適用されます。
 
 ## 合成資料での検証
 

@@ -35,10 +35,10 @@ def build(target):
             if sha256((data / model).read_bytes()).hexdigest() != expected:
                 raise ValueError(f"Model digest mismatch: {model}")
         for folder, files in (
-            (stage, ("requirements.txt",)),
+            (stage, ("requirements.txt", "LICENSE", "README.md", "README.en.md", "README.zh-CN.md", "validation.md", "validation.en.md", "validation.zh-CN.md", "ROADMAP.md", "DEPENDENCIES.md")),
             (skill, ("SKILL.md",)),
             (skill / "scripts", ("preprocess.py", "search.py", "visual_inventory.py")),
-            (stage / "tests", ("smoke.py",)),
+            (stage / "tests", ("smoke.py", "regressions.py")),
             (stage / "benchmarks", ("layout.py", "measure.py", "synthetic.py")),
         ):
             folder.mkdir(parents=True, exist_ok=True)
