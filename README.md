@@ -1,6 +1,8 @@
 # PDF preprocessing
 
-[English](#english) · [简体中文](#简体中文) · [日本語](#日本語) · [Download ZIP / 下载 / ダウンロード](pdf-preprocessing.zip) · [Known issues / 已知问题 / 既知の問題](#known-issues)
+[English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](#日本語) · [Download ZIP / 下载 / ダウンロード](pdf-preprocessing.zip) · [Known issues / 已知问题 / 既知の問題](#known-issues)
+
+**Validation / 测试记录 / 検証記録** — [English](validation.en.md) · [简体中文](validation.zh-CN.md) · [日本語](validation.md)
 
 ## Known issues
 
@@ -21,11 +23,17 @@ On the synthetic samples, Chinese OCR sometimes drops or substitutes characters.
 - **中文** — 请运行下面的测试，在 [问题 #1](https://github.com/Jerry30831/pdf-preprocessing/issues/1) 中提供预期文字、识别结果、字体、分辨率、OCR 版本和排版。其他问题请[新建 Issue](https://github.com/Jerry30831/pdf-preprocessing/issues/new)。请勿上传私人资料。
 - **日本語** — 下のテストを実行し、期待する文字列、実際の出力、フォント、解像度、OCR のバージョン、レイアウトを [Issue #1](https://github.com/Jerry30831/pdf-preprocessing/issues/1) に共有してください。別の不具合は [新しい Issue](https://github.com/Jerry30831/pdf-preprocessing/issues/new) へ。個人資料の添付は避けてください。
 
+**Other reports / 其他问题 / その他の課題**
+
+- [#2 Detached legends / 图例被裁掉 / 離れた凡例の欠落](https://github.com/Jerry30831/pdf-preprocessing/issues/2)
+- [#3 Full-width headings / 跨栏标题 / 見出し付き段組み](https://github.com/Jerry30831/pdf-preprocessing/issues/3)
+- [#4 Split digits / 数字被空格拆开 / 数値途中の空白](https://github.com/Jerry30831/pdf-preprocessing/issues/4) — needs retesting / 待复测 / 再検証募集中
+
 ## English
 
 This Codex skill extracts PDF text locally, runs OCR for scans and mixed pages, and locates charts and tables for inspection. It preserves page numbers and coordinates. English, Japanese, Simplified Chinese and Traditional Chinese are supported. Check key quotations, numbers and units against the original. Dense diagrams and ambiguous layouts may require full-page inspection. Handwriting, mixed vertical and horizontal text, and complex formulas need further testing.
 
-**Setup.** Download and extract the [ZIP](pdf-preprocessing.zip). Run the commands below from the extracted project directory. The ZIP includes the skill, language models, tests and benchmarks. The Python files at the repository root are for reference. For Codex, install the extracted skill/pdf-preprocessing directory in your skills folder.
+**Setup.** Download and extract the [ZIP](pdf-preprocessing.zip). Run the commands below from the extracted project directory. The ZIP includes the skill, language models, tests and benchmarks. For the latest source, run `python prepare.py --out work/build` from the repository root. For Codex, install the extracted skill/pdf-preprocessing directory in your skills folder.
 
 Use Python 3.10+ with Tesseract on PATH or install the Python binding with `python -m pip install tesserocr==2.13.0`. The default workflow runs locally. Only enable the optional MinerU upload with explicit permission for the document. See the [validation report in Japanese](validation.md).
 
@@ -33,7 +41,7 @@ Use Python 3.10+ with Tesseract on PATH or install the Python binding with `pyth
 
 这个 Codex 技能在本地提取 PDF 文字，对扫描件和图文混合页面进行 OCR，并定位图表，保留原页码和坐标。支持简体中文、繁体中文、日语和英语。请对照原文核实重要引文、数字和单位。密集图表或布局不明确时需要查看整页。手写内容、横竖混排和复杂公式仍需更多测试。
 
-**安装。** 下载并解压 [ZIP](pdf-preprocessing.zip)，在解压后的项目目录中执行下方命令。压缩包包含技能、语言模型、测试和基准脚本。仓库根目录的 Python 文件供参考。使用 Codex 时，将解压后的 skill/pdf-preprocessing 放入技能目录。
+**安装。** 下载并解压 [ZIP](pdf-preprocessing.zip)，在解压后的项目目录中执行下方命令。压缩包包含技能、语言模型、测试和基准脚本。获取最新源码后，在仓库根目录运行 `python prepare.py --out work/build`。使用 Codex 时，将解压后的 skill/pdf-preprocessing 放入技能目录。
 
 需要 Python 3.10 以上版本和 Tesseract，也可以用 `python -m pip install tesserocr==2.13.0` 安装 Python 绑定。默认在本地处理，只有在明确获得文件上传许可后才启用 MinerU。查看[日文测试记录](validation.md)。
 
@@ -56,7 +64,24 @@ Codex 向けのローカル PDF 前処理スキルです。日本語・中国語
 
 ## 導入
 
-配布 ZIP にスキル本体、言語モデル、テスト、ベンチマークを含めています。リポジトリ直下の Python ファイルは閲覧用です。ZIP を展開して、Python 3.10 以上の環境で以下を実行します。スキルとして使う場合は `skill/pdf-preprocessing` を Codex のスキルディレクトリに配置します。入力 PDF と出力は別の作業フォルダに置いてください。
+配布 ZIP にスキル本体、言語モデル、テスト、ベンチマークを含めています。リポジトリ直下の Python ファイルが開発用のソースです。ZIP を展開して、Python 3.10 以上の環境で以下を実行します。スキルとして使う場合は `skill/pdf-preprocessing` を Codex のスキルディレクトリに配置します。入力 PDF と出力は別の作業フォルダに置いてください。
+
+## 最新版の取得と修正の提案
+
+配布 ZIP は初回公開時のスナップショットです。最新版を試す場合は、以下の手順で公開ソースから組み立てます。ビルドは既存の出力先を上書きせず、ZIP と言語モデルのハッシュを照合します。
+
+```sh
+git clone https://github.com/Jerry30831/pdf-preprocessing.git
+cd pdf-preprocessing
+python -m pip install -r requirements.txt
+python prepare.py --out work/build
+python work/build/tests/smoke.py
+python work/build/benchmarks/layout.py
+```
+
+更新時はリポジトリのルートで `git pull --ff-only` を実行し、`python prepare.py --out work/next` のように新しい出力先を指定します。検証後、既存のスキルをバックアップしてから、新しく生成した `skill/pdf-preprocessing` に入れ替えてください。
+
+修正はフォークの作業ブランチで行い、リポジトリ直下のソースを編集してください。新しい出力先に再ビルドし、スモークテストと合成ベンチマークを実行して、対象 Issue と修正前後の結果をプルリクエストに記載してください。個人資料や生成物は含めず、必要なら合成テストを追加してください。
 
 ## 日本語の実行例
 
