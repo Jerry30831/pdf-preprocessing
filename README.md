@@ -1,5 +1,55 @@
 # PDF preprocessing
 
+[English](#english) · [简体中文](#简体中文) · [日本語](#日本語) · [Download ZIP / 下载 / ダウンロード](pdf-preprocessing.zip) · [Known issues / 已知问题 / 既知の問題](#known-issues)
+
+## Known issues
+
+**Help wanted / 欢迎协助排查 / 検証協力募集** — [Chinese OCR errors / 中文错字漏字 / 中国語の誤字・脱字 (#1)](https://github.com/Jerry30831/pdf-preprocessing/issues/1)
+
+On the synthetic samples, Chinese OCR sometimes drops or substitutes characters. For example, 北京的气温明显上升 became 北京的气温明上升. The table shows character error rates excluding whitespace for these samples only.
+
+在合成样本中，中文 OCR 有时会漏字或识别错字，例如“明显”被识别为“明”。下表是这些样本的字符错误率，计算时忽略空白。
+
+合成資料の中国語 OCR では「明显」が「明」になるなどの誤字・脱字が残ります。下表はこの資料に限った文字誤り率で、空白は除いています。
+
+| Language / 语言 / 言語 | Vertical / 竖排 / 縦書き | Two columns / 双栏 / 二段 | Three columns / 三栏 / 三段 |
+|---|---:|---:|---:|
+| Simplified Chinese / 简体中文 / 簡体字 | 16% | 4% | 10.39% |
+| Traditional Chinese / 繁體中文 / 繁体字 | 4% | 4% | 2.60% |
+
+- **English** — Run the benchmark below and share the expected and observed text, font, DPI, OCR version and layout in [issue #1](https://github.com/Jerry30831/pdf-preprocessing/issues/1). For other bugs, [open an issue](https://github.com/Jerry30831/pdf-preprocessing/issues/new). Use synthetic or authorized examples only.
+- **中文** — 请运行下面的测试，在 [问题 #1](https://github.com/Jerry30831/pdf-preprocessing/issues/1) 中提供预期文字、识别结果、字体、分辨率、OCR 版本和排版。其他问题请[新建 Issue](https://github.com/Jerry30831/pdf-preprocessing/issues/new)。请勿上传私人资料。
+- **日本語** — 下のテストを実行し、期待する文字列、実際の出力、フォント、解像度、OCR のバージョン、レイアウトを [Issue #1](https://github.com/Jerry30831/pdf-preprocessing/issues/1) に共有してください。別の不具合は [新しい Issue](https://github.com/Jerry30831/pdf-preprocessing/issues/new) へ。個人資料の添付は避けてください。
+
+## English
+
+This Codex skill extracts PDF text locally, runs OCR for scans and mixed pages, and locates charts and tables for inspection. It preserves page numbers and coordinates. English, Japanese, Simplified Chinese and Traditional Chinese are supported. Check key quotations, numbers and units against the original. Dense diagrams and ambiguous layouts may require full-page inspection. Handwriting, mixed vertical and horizontal text, and complex formulas need further testing.
+
+**Setup.** Download and extract the [ZIP](pdf-preprocessing.zip). Run the commands below from the extracted project directory. The ZIP includes the skill, language models, tests and benchmarks. The Python files at the repository root are for reference. For Codex, install the extracted skill/pdf-preprocessing directory in your skills folder.
+
+Use Python 3.10+ with Tesseract on PATH or install the Python binding with `python -m pip install tesserocr==2.13.0`. The default workflow runs locally. Only enable the optional MinerU upload with explicit permission for the document. See the [validation report in Japanese](validation.md).
+
+## 简体中文
+
+这个 Codex 技能在本地提取 PDF 文字，对扫描件和图文混合页面进行 OCR，并定位图表，保留原页码和坐标。支持简体中文、繁体中文、日语和英语。请对照原文核实重要引文、数字和单位。密集图表或布局不明确时需要查看整页。手写内容、横竖混排和复杂公式仍需更多测试。
+
+**安装。** 下载并解压 [ZIP](pdf-preprocessing.zip)，在解压后的项目目录中执行下方命令。压缩包包含技能、语言模型、测试和基准脚本。仓库根目录的 Python 文件供参考。使用 Codex 时，将解压后的 skill/pdf-preprocessing 放入技能目录。
+
+需要 Python 3.10 以上版本和 Tesseract，也可以用 `python -m pip install tesserocr==2.13.0` 安装 Python 绑定。默认在本地处理，只有在明确获得文件上传许可后才启用 MinerU。查看[日文测试记录](validation.md)。
+
+## Quick start / 快速开始 / 実行例
+
+```sh
+python -m pip install -r requirements.txt
+python tests/smoke.py
+python skill/pdf-preprocessing/scripts/preprocess.py input.pdf --out work/input.md --ocr-lang chi_sim+eng
+python benchmarks/layout.py
+```
+
+**OCR languages / 识别语言 / OCR 言語** — English `eng` · 日本語 `jpn+eng` · 简体中文 `chi_sim+eng` · 繁體中文 `chi_tra+eng`
+
+## 日本語
+
 Codex 向けのローカル PDF 前処理スキルです。日本語・中国語・英語の OCR、ページ単位の検索、図表の切り出しを組み合わせて、原本のページ番号と座標を保持します。
 
 [配布 ZIP](pdf-preprocessing.zip) · [検証記録](validation.md)
@@ -8,7 +58,7 @@ Codex 向けのローカル PDF 前処理スキルです。日本語・中国語
 
 配布 ZIP にスキル本体、言語モデル、テスト、ベンチマークを含めています。リポジトリ直下の Python ファイルは閲覧用です。ZIP を展開して、Python 3.10 以上の環境で以下を実行します。スキルとして使う場合は `skill/pdf-preprocessing` を Codex のスキルディレクトリに配置します。入力 PDF と出力は別の作業フォルダに置いてください。
 
-## 実行例
+## 日本語の実行例
 
 Python 3.10 以上、Tesseract 本体、Python 依存パッケージが必要です。Tesseract の導入方法は OS に応じて確認してください。公式の fast OCR データ（英語、日本語、簡体字、繁体字）は同梱済みです。
 
