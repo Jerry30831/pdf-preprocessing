@@ -20,6 +20,10 @@ TEXT = {
     "chi_sim": ("北京的气温明显上升", "上海的天气晴朗", "广州的风力逐渐减弱"),
     "chi_tra": ("北京的氣溫明顯上升", "上海的天氣晴朗", "廣州的風力逐漸減弱"),
 }
+EXTRA_TEXT = {
+    "chi_sim": ("研究报告显示结果", "实验数据分析方法", "城市人口持续增长"),
+    "chi_tra": ("研究報告顯示結果", "實驗數據分析方法", "城市人口持續增長"),
+}
 VALUES = ("42 kPa", "12.5 mm", "3.6 kg", "25 %", "120 V", "80 mL")
 
 
@@ -138,7 +142,10 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path)
     parser.add_argument("--sim-font", type=Path, help="Optional local simplified Chinese font")
     parser.add_argument("--tra-font", type=Path, help="Optional local traditional Chinese font")
+    parser.add_argument("--extended", action="store_true", help="Additional Chinese samples")
     args = parser.parse_args()
+    if args.extended:
+        TEXT.update(EXTRA_TEXT)
     if args.sim_font:
         FONTS["chi_sim"] = args.sim_font
     if args.tra_font:
@@ -147,8 +154,8 @@ if __name__ == "__main__":
         root = args.work or Path(tmp)
         root.mkdir(exist_ok=True, parents=True)
         print(json.dumps(diagrams(root)), flush=True)
-        for language in TEXT:
-            for mode in ("vertical", "2", "3"):
+        for language in EXTRA_TEXT if args.extended else TEXT:
+            for mode in (("vertical", "3") if args.extended else ("vertical", "2", "3")):
                 result = evaluate(root, language, mode)
                 print(json.dumps(result, ensure_ascii=False), flush=True)
 

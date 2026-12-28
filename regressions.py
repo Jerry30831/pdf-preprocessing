@@ -9,7 +9,8 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import layout, process_pdf
+from preprocess import layout, process_pdf, retry_ocr
+from unittest.mock import patch
 from visual_inventory import features
 from search import search
 
@@ -51,6 +52,13 @@ def main():
         assert search(md, ["12.5"], None, 8)["hits"][0]["possible_split_digits"]
         assert not search(md, ["125"], None, 8)["hits"]
         assert not search(md, ["43"], None, 8)["hits"]
+        for candidate in ("温度 43 度", "温度 42 元", "温度 -42 度"):
+            with patch("preprocess.recognize", return_value=(candidate, [95])):
+                text, _, meta = retry_ocr(image, "温度 42 度", [70], "chi_sim_vert", 5, None, .75)
+                assert text == "温度 42 度" and meta["numeric_conflict"]
+        with patch("preprocess.recognize", side_effect=TimeoutError):
+            text, _, meta = retry_ocr(image, "温度 42 度", [70], "chi_sim_vert", 5, None, .75)
+            assert text == "温度 42 度" and meta["error"] == "TimeoutError"
     print("PASS: split digit search,  detached legend, heading layout, single column, shared engine and cache")
 
 

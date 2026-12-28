@@ -43,3 +43,11 @@ The earlier Japanese font omitted 显, 风 and 渐 from the Simplified Chinese f
 | chi_tra | 4% | 4% | 2.60% |
 
 9/9 column orders, 90/90 number/unit pairs.
+
+## v11
+
+Simplified Chinese three-column CER fell from 2.60% to 1.73%. The other eight default cases were unchanged, with 9/9 column orders and 90/90 numeric pairs. Eight additional cases yielded five exact texts, 7/8 orders and 71/72 numeric pairs. A 259% versus 25% disagreement was flagged for review, retaining the first pass.
+
+`python benchmarks/layout.py --extended`
+
+`python benchmarks/layout.py --extended --sim-font C:/Windows/Fonts/msyh.ttc --tra-font C:/Windows/Fonts/msjh.ttc`

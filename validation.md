@@ -39,3 +39,11 @@ Windows、Python 3.12、PyMuPDF 1.26.6、Pillow 13.0.0、tesserocr 2.13.0（Tess
 | chi_tra | 4% | 4% | 2.60% |
 
 9/9 column orders, 90/90 number/unit pairs.
+
+## v11
+
+既定の簡体字三段組の文字誤り率は2.60%から1.73%に低下。他の8件は同じで列順9/9、数値・単位90/90。追加8件は全文一致5件、列順7/8、数値・単位71/72。繁体字で「259%」と「25%」の不一致を検出し、初回の値を保持して原本照合を促しました。
+
+`python benchmarks/layout.py --extended`
+
+`python benchmarks/layout.py --extended --sim-font C:/Windows/Fonts/msyh.ttc --tra-font C:/Windows/Fonts/msjh.ttc`

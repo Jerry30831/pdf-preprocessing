@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 10
+VERSION = 11
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -184,7 +184,35 @@ def recognize(image, lang, psm, data_dir):
 
 def numeric_context(text):
     """Keep numeric runs and adjacent Latin units intact across OCR passes."""
-    return re.findall(r"\d+(?:[.,]\d+)*[ \t]*[a-zA-Z%°]*", text)
+    import unicodedata
+    normalized = unicodedata.normalize("NFKC", text)
+    values = re.findall(r"[-+−]?\d+(?:[.,:/-]\d+)*[ \t]*(?:[a-zA-Z%°]+|[年月日度元米秒分時个個公斤千克]+)?", normalized)
+    return [re.sub(r"[ \t]+", "", value) for value in values]
+
+
+def retry_ocr(image, text, scores, lang, psm, data_dir, scale):
+    """Keep usable first-pass text if an optional retry fails or changes values."""
+    from PIL import Image
+    metadata = {"scale": scale, "selected": False}
+    try:
+        resized = image.resize((max(1, int(image.width*scale)), max(1, int(image.height*scale))),
+                               Image.Resampling.BICUBIC)
+        candidate, other = recognize(resized, lang, psm, data_dir)
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+        metadata["error"] = type(exc).__name__
+        return text, scores, metadata
+    first = sum(scores)/len(scores)
+    second = sum(other)/len(other) if other else 0
+    metadata.update(initial_confidence=round(first, 1), retry_confidence=round(second, 1),
+                    disagreement="".join(candidate.split()) != "".join(text.split()),
+                    numeric_conflict=numeric_context(candidate) != numeric_context(text))
+    if metadata["numeric_conflict"]:
+        metadata["values"] = {"initial": numeric_context(text), "retry": numeric_context(candidate)}
+    if (second >= first + 2 and meaningful(candidate) >= meaningful(text)
+            and not metadata["numeric_conflict"]):
+        metadata["selected"] = True
+        return candidate, other, metadata
+    return text, scores, metadata
 
 
 def ocr_page(page, lang, dpi, psm, data_dir, auto):
@@ -204,18 +232,11 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         region_psm = 7 if mode == "heading_columns" and index == 0 else psm
         crop = image.crop(box) if box else image
         text, confidence = recognize(crop, lang, region_psm, data_dir)
-        if (boxes and region_psm == 6 and "chi_sim" in lang.split("+")
+        if (boxes and region_psm == 6 and ({"chi_sim", "chi_tra"} & set(lang.split("+")))
                 and confidence and sum(confidence)/len(confidence) < 90
                 and crop.width * crop.height <= 30_000_000):
-            smaller = crop.resize((int(crop.width*.75), int(crop.height*.75)), Image.Resampling.BICUBIC)
-            candidate, other = recognize(smaller, lang, region_psm, data_dir)
-            accepted = bool(other and sum(other)/len(other) >= sum(confidence)/len(confidence) + 2
-                            and meaningful(candidate) >= meaningful(text)
-                            and numeric_context(candidate) == numeric_context(text))
-            column_retries.append({"region": index+1, "scale": .75, "selected": accepted,
-                                   "disagreement": candidate != text})
-            if accepted:
-                text, confidence = candidate, other
+            text, confidence, attempt = retry_ocr(crop, text, confidence, lang, region_psm, data_dir, .75)
+            column_retries.append({"region": index+1, **attempt})
         parts.append(text)
         scores.extend(confidence)
     retry = None
@@ -224,16 +245,7 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         if first < 80:
             scale = .75 if lang == "chi_sim_vert" else 1.25
             if image.width * image.height * scale**2 <= 30_000_000:
-                resized = image.resize((int(image.width*scale), int(image.height*scale)),
-                                       Image.Resampling.BICUBIC)
-                alternate, alt_scores = recognize(resized, lang, psm, data_dir)
-                second = sum(alt_scores)/len(alt_scores) if alt_scores else 0
-                retry = {"scale": scale, "initial_confidence": round(first, 1),
-                         "retry_confidence": round(second, 1), "selected": False,
-                         "disagreement": "".join(alternate.split()) != "".join(parts[0].split())}
-                if second >= first + 2 and meaningful(alternate) >= meaningful(parts[0]):
-                    parts, scores = [alternate], alt_scores
-                    retry["selected"] = True
+                parts[0], scores, retry = retry_ocr(image, parts[0], scores, lang, psm, data_dir, scale)
     mean = round(sum(scores)/len(scores), 1) if scores else None
     info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": len(parts) - int(mode == "heading_columns"),
             "low_confidence_words": sum(score < 50 for score in scores)}
@@ -449,7 +461,12 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
                                       "note": "OCR; verify important details against original."}
                         if info.get("vertical_line_mismatch"):
                             records[n]["note"] += " Vertical line count mismatch; inspect this page."
-                        if info.get("retry", {}).get("disagreement"):
+                        attempts = [info.get("retry", {}), *info.get("column_retries", [])]
+                        if any(item.get("numeric_conflict") for item in attempts):
+                            records[n]["note"] += " Numeric disagreement; verify values and units against original."
+                        if any(item.get("error") for item in attempts):
+                            records[n]["note"] += " OCR retry failed; initial result retained."
+                        if any(item.get("disagreement") for item in attempts):
                             records[n]["note"] += " OCR passes disagree; inspect this page."
                         continue
                 except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:

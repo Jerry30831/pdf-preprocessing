@@ -43,3 +43,11 @@ v9 对低置信度的简体中文栏缩小图像后重新识别，默认三栏�
 | chi_tra | 4% | 4% | 2.60% |
 
 9/9 column orders, 90/90 number/unit pairs.
+
+## v11
+
+简体中文三栏错误率从2.60%降到1.73%。其他八项不变，栏序9/9，数值和单位90/90。新增八项中五项全文一致，栏序7/8，数值和单位71/72。繁体中文的259%与25%不一致时保留首次结果并提示核对。
+
+`python benchmarks/layout.py --extended`
+
+`python benchmarks/layout.py --extended --sim-font C:/Windows/Fonts/msyh.ttc --tra-font C:/Windows/Fonts/msjh.ttc`

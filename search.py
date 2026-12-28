@@ -25,8 +25,13 @@ def search(path, terms, pages, limit):
     variants = []
     for term in terms:
         value = normalize(term)
-        if re.fullmatch(r"\d+(?:[.,]\d+)?", value) and len(value) > 1:
-            variants.append(r"(?<!\d)" + r"[ \t]*".join(map(re.escape, value)) + r"(?!\d)")
+        if re.fullmatch(r"\d+(?:[.,]\d+)?", value) and 1 < len(value) <= 20:
+            # Require actual spacing and avoid matching fragments of larger decimals.
+            gaps = [re.escape(c) for c in value]
+            for i in range(1, len(gaps)):
+                pieces = [r"[ \t]+" if j == i else r"[ \t]*" for j in range(1, len(gaps))]
+                body = gaps[0] + "".join(gap + char for gap, char in zip(pieces, gaps[1:]))
+                variants.append(r"(?<!\d)(?<!\d[.,])" + body + r"(?!\d|[.,]\d)")
     spaced = re.compile("|".join(literals + variants)) if variants else pattern
     hits = []
     for record in manifest["pages"]:
