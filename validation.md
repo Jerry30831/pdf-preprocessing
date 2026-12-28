@@ -47,3 +47,7 @@ Windows、Python 3.12、PyMuPDF 1.26.6、Pillow 13.0.0、tesserocr 2.13.0（Tess
 `python benchmarks/layout.py --extended`
 
 `python benchmarks/layout.py --extended --sim-font C:/Windows/Fonts/msyh.ttc --tra-font C:/Windows/Fonts/msjh.ttc`
+
+## v12
+
+繁体字の三段組で数値と単位を含む行を切り出して照合し、259% を 25% に修正。追加8件の数値・単位は71/72から72/72、当該試料の文字誤り率は1.78%から1.33%に低下しました。列順7/8、全文一致5/8。既定9件の結果は同じです。

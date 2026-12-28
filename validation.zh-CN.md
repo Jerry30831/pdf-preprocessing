@@ -51,3 +51,7 @@ v9 对低置信度的简体中文栏缩小图像后重新识别，默认三栏�
 `python benchmarks/layout.py --extended`
 
 `python benchmarks/layout.py --extended --sim-font C:/Windows/Fonts/msyh.ttc --tra-font C:/Windows/Fonts/msjh.ttc`
+
+## v12
+
+繁体中文三栏样本通过单行数值复核将259%修正为25%。新增八项的数值和单位从71/72提高到72/72，该样本字符错误率从1.78%降至1.33%。栏序7/8，全文一致5/8。默认九项结果不变。

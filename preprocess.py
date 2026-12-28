@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 11
+VERSION = 12
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -190,6 +190,49 @@ def numeric_context(text):
     return [re.sub(r"[ \t]+", "", value) for value in values]
 
 
+def confirm_measurement(image, text, candidate, data_dir):
+    """Check a single changed measurement against its isolated source row."""
+    from PIL import ImageOps
+    first = text.splitlines()
+    second = candidate.splitlines()
+    if len(first) != len(second) or not 1 <= len(first) <= 100:
+        return None
+    changed = [i for i, (a, b) in enumerate(zip(first, second))
+               if numeric_context(a) != numeric_context(b)]
+    if len(changed) != 1:
+        return None
+    index = changed[0]
+    original, alternate = first[index], second[index]
+    values = numeric_context(alternate)
+    if len(values) != 1 or len(numeric_context(original)) != 1:
+        return None
+    if not re.fullmatch(r"\d+(?:\.\d+)?(?:%|[A-Za-z]+)", values[0]):
+        return None
+    suffix = re.compile(r"\d+(?:\.\d+)?[ \t]*(?:%|[A-Za-z]+)$")
+    old, new = suffix.search(original), suffix.search(alternate)
+    if not old or not new or original[:old.start()].strip() != alternate[:new.start()].strip():
+        return None
+    ink = ImageOps.invert(image.convert("L")).point(lambda x: 255 if x > 70 else 0)
+    rows = ink_runs(ink.getprojection()[1], max(1, image.width//125))
+    if len(rows) != len(first):
+        return None
+    top, bottom = rows[index]
+    band = ink.crop((0, top, image.width, bottom))
+    runs = ink_runs(band.getprojection()[0], max(1, image.width//125))
+    if len(runs) < 2:
+        return None
+    left, right = max(zip(runs, runs[1:]), key=lambda pair: pair[1][0]-pair[0][1])
+    if right[0]-left[1] < (bottom-top)*1.5:
+        return None
+    pad = (bottom-top)//3
+    bounds = (left[1], max(0, top-pad), image.width, min(image.height, bottom+pad))
+    check, scores = recognize(image.crop(bounds), "eng", 7, data_dir)
+    if not scores or min(scores) < 80 or re.sub(r"\s+", "", check) != values[0]:
+        return None
+    first[index] = original[:old.start()] + new.group()
+    return "\n".join(first), {"row": index+1, "value": values[0], "confidence": min(scores)}
+
+
 def retry_ocr(image, text, scores, lang, psm, data_dir, scale):
     """Keep usable first-pass text if an optional retry fails or changes values."""
     from PIL import Image
@@ -208,6 +251,15 @@ def retry_ocr(image, text, scores, lang, psm, data_dir, scale):
                     numeric_conflict=numeric_context(candidate) != numeric_context(text))
     if metadata["numeric_conflict"]:
         metadata["values"] = {"initial": numeric_context(text), "retry": numeric_context(candidate)}
+        if psm == 6 and second >= first + 2:
+            try:
+                confirmed = confirm_measurement(image, text, candidate, data_dir)
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+                metadata["error"] = type(exc).__name__
+                return text, scores, metadata
+            if confirmed:
+                corrected, metadata["confirmed_measurement"] = confirmed
+                return corrected, scores, metadata
     if (second >= first + 2 and meaningful(candidate) >= meaningful(text)
             and not metadata["numeric_conflict"]):
         metadata["selected"] = True
@@ -462,7 +514,10 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
                         if info.get("vertical_line_mismatch"):
                             records[n]["note"] += " Vertical line count mismatch; inspect this page."
                         attempts = [info.get("retry", {}), *info.get("column_retries", [])]
-                        if any(item.get("numeric_conflict") for item in attempts):
+                        if any(item.get("confirmed_measurement") for item in attempts):
+                            records[n]["note"] += " Measurement checked by isolated OCR; verify against original."
+                        if any(item.get("numeric_conflict") and not item.get("confirmed_measurement")
+                               for item in attempts):
                             records[n]["note"] += " Numeric disagreement; verify values and units against original."
                         if any(item.get("error") for item in attempts):
                             records[n]["note"] += " OCR retry failed; initial result retained."

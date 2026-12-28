@@ -59,6 +59,19 @@ def main():
         with patch("preprocess.recognize", side_effect=TimeoutError):
             text, _, meta = retry_ocr(image, "温度 42 度", [70], "chi_sim_vert", 5, None, .75)
             assert text == "温度 42 度" and meta["error"] == "TimeoutError"
+        # One isolated row must agree with the alternate, including its unit.
+        with fitz.open() as doc:
+            row = doc.new_page(width=400, height=120)
+            row.insert_text((20, 60), "Reading", fontsize=16)
+            row.insert_text((240, 60), "25 %", fontsize=16)
+            pix = row.get_pixmap(dpi=200)
+            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            for third, expected in (("25 %", "Reading 25 %"), ("26 %", "Reading 259%"),
+                                    ("25 kg", "Reading 259%")):
+                with patch("preprocess.recognize", side_effect=[("Reading 25 %", [95]), (third, [90])]):
+                    text, _, meta = retry_ocr(image, "Reading 259%", [70], "chi_tra+eng", 6, None, .75)
+                    assert text == expected
+                    assert bool(meta.get("confirmed_measurement")) == (third == "25 %")
     print("PASS: split digit search,  detached legend, heading layout, single column, shared engine and cache")
 
 
