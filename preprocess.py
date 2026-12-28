@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 18
+VERSION = 19
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -633,10 +633,40 @@ def native_reading_order(page):
                           for group in groups if group), True
 
 
+def strip_reading(crop, data_dir, identifiers):
+    """Use the text layer to resolve ambiguous glyphs in screenshot identifiers."""
+    from PIL import ImageOps
+    readings = []
+    for scale in (2, 3, 4):
+        scaled = ImageOps.expand(crop.resize((crop.width*scale, crop.height*scale)),
+                                 border=10, fill="white")
+        value, scores = recognize(scaled, "eng", 7, data_dir)
+        match = re.fullmatch(r"([A-Z][A-Za-z0-9]{1,5})\s*\|\s*(.+)", value)
+        if not match or not scores:
+            continue
+        code = match[1][0] + match[1][1:].translate(str.maketrans({"O":"0", "i":"1", "I":"1"}))
+        if code not in identifiers:
+            continue
+        confidence = round(sum(scores)/len(scores), 1)
+        readings.append((code, match[2], confidence, scores[-1]))
+        if scale == 2 and confidence >= 85 and meaningful(match[2]) >= 3:
+            return code + " | " + match[2], confidence
+    for code, description, confidence, _ in readings:
+        agrees = [score for key, label, score, last in readings if key == code and label == description and last >= 80]
+        consistent = [last for key, label, _, last in readings if key == code and label == description]
+        if (len(agrees) >= 2 and max(agrees) >= 80 or
+                len(consistent) == 3 and min(consistent) >= 70 and max(consistent) >= 85) and meaningful(description) >= 3:
+            return code + " | " + description, max(score for key, label, score, _ in readings if key == code and label == description)
+    for code, _, confidence, _ in readings:
+        agrees = [score for key, _, score, _ in readings if key == code]
+        if len(agrees) >= 2 and max(agrees) >= 70:
+            return code + " [description unverified]", max(agrees)
+    return None
+
+
 def screenshot_labels(image, data_dir, identifiers):
     """Find aligned light strips on a dark background and verify individual labels."""
-    from PIL import ImageOps
-    if image.width < 400 or image.height < 150:
+    if not identifiers or image.width < 400 or image.height < 150:
         return []
     gray = image.convert("L")
     if sum(gray.histogram()[:100]) < image.width*image.height*.45:
@@ -656,27 +686,16 @@ def screenshot_labels(image, data_dir, identifiers):
         if not bounds or bounds[2]-bounds[0] < (b-a)*4:
             continue
         left, right = bounds[0], bounds[2]
-        crop = image.crop((left+int((b-a)*3.6),a+2,right-2,b-2))
+        crop = image.crop((left+int((b-a)*3.8),a+2,right-2,b-2))
         if crop.width < 20:
             continue
-        scaled = ImageOps.expand(crop.resize((crop.width*2,crop.height*2)),border=10,fill="white")
-        value, scores = recognize(scaled,"eng",7,data_dir)
-        if not scores or sum(scores)/len(scores) < 80 or meaningful(value) < 5:
+        try:
+            result = strip_reading(crop, data_dir, identifiers)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
             continue
-        # A high average score can conceal a wrong identifier. Require independent
-        # support from the document text for mixed letter/digit codes.
-        match = re.match(r"^([A-Z][A-Z0-9]{1,5})\s*\|\s*(.+)$", value)
-        if not match or not any(c.isdigit() for c in match[1]):
-            continue
-        code = match[1]
-        if code not in identifiers:
-            normalized = code[0] + code[1:].replace("O", "0")
-            if normalized not in identifiers:
-                continue
-            code = normalized
-        value = code + " | " + match[2]
-        labels.append({"text":value,"confidence":round(sum(scores)/len(scores),1),
-                       "bbox":[left,a,right,b]})
+        if result:
+            value, confidence = result
+            labels.append({"text":value,"confidence":confidence,"bbox":[left,a,right,b]})
     return labels
 
 

@@ -9,7 +9,7 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import layout, process_pdf, retry_ocr, native_reading_order
+from preprocess import layout, process_pdf, retry_ocr, native_reading_order, strip_reading
 from unittest.mock import patch
 from visual_inventory import features
 from search import search
@@ -104,6 +104,12 @@ def main():
             pix = page.get_pixmap(dpi=300)
             image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
             assert layout(image, True)[0] == "page"
+        with patch("preprocess.recognize", side_effect=[("Ti2 | Sample", [60, 95]), ("Ti2 | Sample", [84, 95]), ("Ti2 | Sample", [87, 96])]):
+            assert strip_reading(image, None, {"T12"})[0] == "T12 | Sample"
+        with patch("preprocess.recognize", return_value=("T12 | Sample", [98, 98])):
+            assert strip_reading(image, None, {"T13"}) is None
+        with patch("preprocess.recognize", return_value=("T12 | Sample", [95, 60])):
+            assert strip_reading(image, None, {"T12"})[0] == "T12 [description unverified]"
     print("PASS: split digit search,  detached legend, heading layout, single column, shared engine and cache")
 
 
