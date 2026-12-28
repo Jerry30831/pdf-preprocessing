@@ -13,9 +13,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-from visual_inventory import inventory
+from visual_inventory import inventory, content_images
 
-VERSION = 19
+VERSION = 20
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -623,14 +623,22 @@ def native_reading_order(page):
     if spanning:
         start = max(start, max(x[3] for x in spanning))
     end = max(max(x[3] for x in a),max(x[3] for x in b))
+    # A short final line belongs to its column, even if too short to qualify as prose.
+    for block in sorted(left + right, key=lambda x: x[1]):
+        if end-1 <= block[1] <= end+15 and block[3] < page.rect.height*.9:
+            end = max(end, block[3])
     head = [x for x in blocks if x[3] <= start+1]
     tail = [x for x in blocks if x[1] >= end-1]
     body = [x for x in blocks if x not in head and x not in tail]
     if any(x not in left and x not in right for x in body):
         return clean(page.get_text("text", sort=True)), False
     groups = [head, [x for x in body if x in left], [x for x in body if x in right], tail]
-    return "\n\n".join("\n".join(x[4].strip() for x in sorted(group,key=lambda x:(x[1],x[0])))
-                          for group in groups if group), True
+    text = "\n\n".join("\n".join(x[4].strip() for x in sorted(group,key=lambda x:(x[1],x[0])))
+                          for group in groups if group)
+    if re.search(r"[㐀-鿿]", text):
+        # Native CJK typesetting can insert spaces inside decimal percentages.
+        text = re.sub(r"(?<=\d)\.[ 	]+(?=\d+[ 	]*[%％])", ".", text)
+    return text, True
 
 
 def strip_reading(crop, data_dir, identifiers):
@@ -703,7 +711,7 @@ def image_supplement(page, lang, dpi, data_dir, identifiers):
     import fitz
     from PIL import Image
     parts, scores, regions = [], [], []
-    for item in page.get_image_info():
+    for item in content_images(page):
         rect = fitz.Rect(item["bbox"]) & page.rect
         if rect.is_empty:
             continue
@@ -802,11 +810,15 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
                 note = "Local OCR language packs unavailable: " + ", ".join(missing)
             else:
                 try:
-                    if (mixed and count >= a.min_chars and not a.force_ocr and a.psm is None
+                    background = (mixed and features["image_count"] and
+                                  features["image_count"] < len(page.get_image_info()))
+                    if (mixed and (count >= a.min_chars or background) and not a.force_ocr and a.psm is None
                             and not a.vertical and not page.rotation and features["image_count"]
-                            and features["image_coverage_approx"] < .5):
+                            and (features["image_coverage_approx"] < .5 or background)):
                         supplement, info = image_supplement(page, a.ocr_lang, a.dpi, data_dir, identifiers)
                         info["native_columns"] = columns
+                        if count < a.min_chars:
+                            info["weak_native_layer"] = True
                         content = native
                         if supplement:
                             content += "\n\n[Image OCR; verify against original]\n" + supplement

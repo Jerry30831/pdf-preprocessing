@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = 5
+VERSION = 6
 
 
 def digest(path):
@@ -32,6 +32,78 @@ def select_pages(spec, count):
             raise ValueError(f"Page selection outside 1–{count}: {token}")
         result.update(range(start, end + 1))
     return sorted(result)
+
+
+def content_images(page):
+    """Remove only opaque, smooth page backgrounds. Keep scans and uncertain images."""
+    import fitz
+    images = page.get_image_info()
+    if not images or not page.get_text().strip() or page.rotation:
+        return images
+    first = images[0]
+    if not fitz.Rect(first["bbox"]).contains(page.rect) or first.get("has-mask"):
+        return images
+    if first["width"] * first["height"] > 4_000_000:
+        return images
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageChops
+        block = next(b for b in page.get_text("dict")["blocks"] if b["type"] == 1)
+        if block["bbox"] != first["bbox"] or block.get("mask"):
+            return images
+        with Image.open(BytesIO(block["image"])) as source:
+            if source.mode == "RGBA" and source.getchannel("A").getextrema() != (255, 255):
+                return images
+            if source.mode not in ("RGB", "L", "RGBA"):
+                return images
+            image = source.convert("RGB")
+        # Inspect original pixels so thin lines and small print survive the test.
+        for dx, dy in ((1, 0), (0, 1)):
+            delta = ImageChops.difference(image, ImageChops.offset(image, -dx, -dy))
+            edges = delta.crop((0, 0, image.width-dx, image.height-dy))
+            if any(high > 12 for _, high in edges.getextrema()):
+                return images
+        return images[1:]
+    except (OSError, ValueError, KeyError, StopIteration, RuntimeError):
+        return images
+
+
+def article_regions(bounds, images, paths, labels):
+    """Keep small marginal graphics separate from two-column body text."""
+    import fitz
+    if not images or len(labels) < 25 or len(images) > 8:
+        return []
+    boxes = [fitz.Rect(i["bbox"]) & bounds for i in images]
+    if any(b.y0 < bounds.height*.88 and b.y1 > bounds.height*.12 for b in boxes):
+        return []
+    if sum(b.get_area() for b in boxes) > bounds.get_area()*.03:
+        return []
+    grid = fitz.Rect()
+    for path in paths:
+        r = path["rect"]
+        if r.height <= 2 and r.y1 < bounds.height*.12 and r.width > bounds.width*.5:
+            continue
+        if any(item[0] != "l" for item in path["items"]) or min(r.width, r.height) > 2:
+            return []
+        grid |= r + (-1,-1,1,1)
+    if not grid.is_empty:
+        if grid.get_area() > bounds.get_area()*.2 or grid.y0 < bounds.height*.12:
+            return []
+        boxes.append(grid)
+    clips = []
+    for box in boxes:
+        clip = (box + (-8,-8,8,8)) & bounds
+        for label in labels:
+            if clip.intersects(label):
+                clip |= label
+        for other in list(clips):
+            if clip.intersects(other):
+                clip |= other
+                clips.remove(other)
+        clips.append(clip & bounds)
+    if sum(b.get_area() for b in clips) > bounds.get_area()*.35:
+        return []
+    return [list(b) for b in sorted(clips, key=lambda b: (b.y0,b.x0))]
 
 
 def panel_regions(page, images, paths, lines):
@@ -139,6 +211,9 @@ def regions(page, images, paths, reasons):
         return []
     if not any(re.match(r"^(?:legend\b|凡例|图例|圖例)", "".join(span["text"] for span in line["spans"]).strip(), re.I)
                for line in lines):
+        article = article_regions(bounds, images, paths, labels)
+        if article:
+            return article
         panels = panel_regions(page, images, paths, labels)
         if panels:
             return panels
@@ -198,7 +273,7 @@ def features(page):
     # sometimes be flagged; that is safer than silently missing a small arrow.
     text = page.get_text("text")
     try:
-        images = page.get_image_info()
+        images = content_images(page)
         coverage = min(1.0, sum(max(0.0, (page.rect & fitz.Rect(i["bbox"])).get_area()) for i in images) / max(1.0, page.rect.get_area()))
     except Exception:
         images, coverage = [], 0.0

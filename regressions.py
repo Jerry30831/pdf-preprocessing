@@ -11,7 +11,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
 from preprocess import layout, process_pdf, retry_ocr, native_reading_order, strip_reading
 from unittest.mock import patch
-from visual_inventory import features
+from visual_inventory import features, content_images
 from search import search
 
 
@@ -105,6 +105,26 @@ def main():
                     page.insert_text((x,110+i*20), f"{label} column example number {i+1} of 20")
             body, columns = native_reading_order(page)
             assert columns and body.rindex("Left") < body.index("Right")
+            page.insert_text((35, 510), "end.")
+            body, columns = native_reading_order(page)
+            assert columns and body.index("end.") < body.index("Right")
+        with fitz.open() as doc:
+            from io import BytesIO
+            from PIL import ImageDraw
+            page = doc.new_page(width=400, height=300)
+            bg = Image.new("RGB", (400, 300), (190, 210, 230))
+            buf = BytesIO()
+            bg.save(buf, format="PNG")
+            page.insert_image(page.rect, stream=buf.getvalue())
+            page.insert_text((60, 120), "Native text on a smooth background")
+            assert not content_images(page)
+            ImageDraw.Draw(bg).line((10, 100, 320, 100), fill="black")
+            buf = BytesIO()
+            bg.save(buf, format="PNG")
+            page = doc.new_page(width=400, height=300)
+            page.insert_image(page.rect, stream=buf.getvalue())
+            page.insert_text((60, 120), "Native text over a thin line")
+            assert len(content_images(page)) == 1
         with fitz.open() as doc:
             page = doc.new_page(width=520, height=220)
             for i in range(4):

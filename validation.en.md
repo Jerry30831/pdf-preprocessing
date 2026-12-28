@@ -69,3 +69,7 @@ Native prose columns and adjacent figures are separated from tables. Mixed pages
 ## v20
 
 Detail crops include captions. Detached legends trigger full-page review. The measure.py saving_all_region_detail_pct estimate includes all text, overview sheets, every candidate crop and full-page fallbacks.
+
+## v21
+
+Smooth page backgrounds are excluded from OCR. Marginal images and ruled tables can be reviewed separately. Two-column text preserves short closing lines and normalizes spacing inside decimal percentages.
