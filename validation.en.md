@@ -31,3 +31,15 @@ These results describe the synthetic samples. Handwriting, mixed writing directi
 The Community follow-up switched a detached legend case to full-page review. An English two-column sample yielded one heading, seven left rows, then seven right rows. The nine default cases retained the reported final CERs, 9/9 column orders and 90/90 number/unit pairs.
 
 In v9, retrying low-confidence Simplified Chinese columns at a smaller scale reduced CER from 10.39% to 7.79% on the default three-column sample. The other eight results were unchanged. All 9 column orders and 90 number/unit pairs matched. Search flags possible_split_digits without rewriting the OCR output.
+
+## v10
+
+The earlier Japanese font omitted 显, 风 and 渐 from the Simplified Chinese fixture. The corrected benchmark uses Chinese fonts and checks all characters before rasterization. Both v8 and v10 produced the rates below on the same corrected inputs. The historical rates are not comparable. v10 flags vertical line-count discrepancies and supports searching spaced decimals.
+
+| OCR | Vertical | 2 columns | 3 columns |
+|---|---:|---:|---:|
+| jpn | 0% | 0% | 0% |
+| chi_sim | 4% | 2.67% | 2.60% |
+| chi_tra | 4% | 4% | 2.60% |
+
+9/9 column orders, 90/90 number/unit pairs.

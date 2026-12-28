@@ -39,7 +39,7 @@ def main():
         assert result["methods"]["text"] == 1
         assert process_pdf(pdf, md, pages="2", no_ocr=True)["cache_hit"]
         assert "A heading" in md.read_text(encoding="utf-8")
-        text = "気温 4 2 度"
+        text = "気温 4 2 度、長さ 12. 5 mm"
         md.write_text(text, encoding="utf-8")
         manifest = {"markdown_sha256": hashlib.sha256(md.read_bytes()).hexdigest(),
                     "source_pages": 1, "unresolved_pages": [],
@@ -48,6 +48,8 @@ def main():
         md.with_suffix(".md.json").write_text(json.dumps(manifest), encoding="utf-8")
         hits = search(md, ["42"], None, 8)["hits"]
         assert hits[0]["possible_split_digits"] and "4 2" in hits[0]["excerpt"]
+        assert search(md, ["12.5"], None, 8)["hits"][0]["possible_split_digits"]
+        assert not search(md, ["125"], None, 8)["hits"]
         assert not search(md, ["43"], None, 8)["hits"]
     print("PASS: split digit search,  detached legend, heading layout, single column, shared engine and cache")
 

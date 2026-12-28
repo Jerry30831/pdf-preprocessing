@@ -20,7 +20,14 @@ def search(path, terms, pages, limit):
         raise ValueError("Run preprocess.py to rebuild the page index")
     scope = set(parse_pages(pages, manifest["source_pages"]))
     text = path.read_text(encoding="utf-8")
-    pattern = re.compile("|".join(re.escape(normalize(term)) for term in terms))
+    literals = [re.escape(normalize(term)) for term in terms]
+    pattern = re.compile("|".join(literals))
+    variants = []
+    for term in terms:
+        value = normalize(term)
+        if re.fullmatch(r"\d+(?:[.,]\d+)?", value) and len(value) > 1:
+            variants.append(r"(?<!\d)" + r"[ \t]*".join(map(re.escape, value)) + r"(?!\d)")
+    spaced = re.compile("|".join(literals + variants)) if variants else pattern
     hits = []
     for record in manifest["pages"]:
         numbers = record.get("cloud_pages", [record["page"]])
@@ -29,22 +36,15 @@ def search(path, terms, pages, limit):
         start, end = record["span"]
         section = normalize(text[start:end])
         next_start = 0
-        matches = list(pattern.finditer(section))
-        if record.get("ocr", {}).get("split_digits"):
-            for term in terms:
-                digits = normalize(term)
-                if not digits.isdecimal() or len(digits) < 2:
-                    continue
-                fuzzy = r"(?<!\d)" + r"[ \t]*".join(digits) + r"(?!\d)"
-                matches.extend(re.finditer(fuzzy, section))
-        for match in sorted(matches, key=lambda m: m.start()):
+        active = spaced if record.get("ocr", {}).get("split_digits") else pattern
+        for match in active.finditer(section):
             if match.start() < next_start:
                 continue
             left = max(next_start, match.start()-120)
             next_start = min(len(section), match.end()+120)
             hits.append({"pages": numbers, "method": record["method"],
                          "excerpt": section[left:next_start],
-                         **({"possible_split_digits": True} if re.search(r"\d[ \t]+\d", match.group()) else {})})
+                         **({"possible_split_digits": True} if re.search(r"\d[ \t]+[\d.,]|[.,][ \t]+\d", match.group()) else {})})
             if len(hits) > limit:
                 break
         if len(hits) > limit:

@@ -28,7 +28,7 @@ def fixture(path, lang, layout):
     expected = []
     with fitz.open() as doc, fitz.open() as source:
         page = source.new_page(width=720, height=540)
-        font = "japan"
+        font = dict(jpn="japan", chi_sim="china-s", chi_tra="china-t")[lang]
         if lang in FONTS:
             font = "localcjk"
             page.insert_font(fontname=font, fontfile=str(FONTS[lang]))
@@ -46,6 +46,8 @@ def fixture(path, lang, layout):
                     assert fitz.get_text_length(lines[col], fontname="japan", fontsize=14) < 150
                     page.insert_text((25+col*235, 70+row*45), lines[col], fontsize=14, fontname=font)
                     page.insert_text((175+col*235, 70+row*45), VALUES[row], fontsize=14)
+        if ''.join(page.get_text().split()) != ''.join(''.join(expected).split()):
+            raise ValueError(f'Fixture font failed to encode every character for {lang}')
         raster = doc.new_page(width=720, height=540)
         raster.insert_image(raster.rect, pixmap=page.get_pixmap(dpi=240))
         doc.save(path)

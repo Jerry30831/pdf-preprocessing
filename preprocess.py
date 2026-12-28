@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 9
+VERSION = 10
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -241,7 +241,16 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         info["column_retries"] = column_retries
     if retry:
         info["retry"] = retry
-    info["split_digits"] = any(re.search(r"\d[ \t]+\d|\d[ \t]*[.,][ \t]+\d", part) for part in parts)
+    info["split_digits"] = any(re.search(r"\d[ \t]+\d|\d[ \t]+[.,][ \t]*\d|\d[.,][ \t]+\d", part) for part in parts)
+    if mode == "vertical":
+        preview = image.convert("L")
+        preview.thumbnail((1000, 1200))
+        ink = preview.point(lambda x: 255 if x < 185 else 0)
+        bands = ink_runs(ink.getprojection()[0], max(1, ink.width//250))
+        expected = sum(b-a >= ink.width*.009 for a,b in bands)
+        observed = sum(bool(line.strip()) for line in parts[0].splitlines())
+        if observed != expected:
+            info["vertical_line_mismatch"] = {"visible": expected, "recognized": observed}
     info["review_required"] = bool(boxes or info["split_digits"]
                                    or info["low_confidence_words"] or psm == 5)
     return "\n\n".join(parts), info, any(meaningful(part) < 4 for part in parts)
@@ -438,6 +447,8 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
                             content = native + "\n\n[Full-page OCR; possible overlap]\n" + ocr
                         records[n] = {"method": "ocr", "text": content, "ocr": info,
                                       "note": "OCR; verify important details against original."}
+                        if info.get("vertical_line_mismatch"):
+                            records[n]["note"] += " Vertical line count mismatch; inspect this page."
                         if info.get("retry", {}).get("disagreement"):
                             records[n]["note"] += " OCR passes disagree; inspect this page."
                         continue

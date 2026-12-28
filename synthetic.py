@@ -24,7 +24,7 @@ def fixture(path, lang):
     text = LINES[lang]
     with fitz.open() as doc, fitz.open() as source:
         page = source.new_page(width=520, height=220)
-        font = "helv" if lang == "eng" else "japan"
+        font = {"eng": "helv", "jpn+eng": "japan", "chi_sim+eng": "china-s", "chi_tra+eng": "china-t"}[lang]
         for i in range(4):
             page.insert_text((24, 45 + i*45), text, fontsize=19, fontname=font)
         pix = page.get_pixmap(dpi=220)
