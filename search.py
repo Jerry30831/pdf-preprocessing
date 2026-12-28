@@ -29,13 +29,22 @@ def search(path, terms, pages, limit):
         start, end = record["span"]
         section = normalize(text[start:end])
         next_start = 0
-        for match in pattern.finditer(section):
+        matches = list(pattern.finditer(section))
+        if record.get("ocr", {}).get("split_digits"):
+            for term in terms:
+                digits = normalize(term)
+                if not digits.isdecimal() or len(digits) < 2:
+                    continue
+                fuzzy = r"(?<!\d)" + r"[ \t]*".join(digits) + r"(?!\d)"
+                matches.extend(re.finditer(fuzzy, section))
+        for match in sorted(matches, key=lambda m: m.start()):
             if match.start() < next_start:
                 continue
             left = max(next_start, match.start()-120)
             next_start = min(len(section), match.end()+120)
             hits.append({"pages": numbers, "method": record["method"],
-                         "excerpt": section[left:next_start]})
+                         "excerpt": section[left:next_start],
+                         **({"possible_split_digits": True} if re.search(r"\d[ \t]+\d", match.group()) else {})})
             if len(hits) > limit:
                 break
         if len(hits) > limit:

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 8
+VERSION = 9
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -182,6 +182,11 @@ def recognize(image, lang, psm, data_dir):
         return clean(text), scores
 
 
+def numeric_context(text):
+    """Keep numeric runs and adjacent Latin units intact across OCR passes."""
+    return re.findall(r"\d+(?:[.,]\d+)*[ \t]*[a-zA-Z%°]*", text)
+
+
 def ocr_page(page, lang, dpi, psm, data_dir, auto):
     from PIL import Image
     pix = page.get_pixmap(dpi=dpi, alpha=False)
@@ -194,9 +199,23 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
     if boxes and psm == 3:
         psm = 6
     parts, scores = [], []
+    column_retries = []
     for index, box in enumerate(boxes or [None]):
         region_psm = 7 if mode == "heading_columns" and index == 0 else psm
-        text, confidence = recognize(image.crop(box) if box else image, lang, region_psm, data_dir)
+        crop = image.crop(box) if box else image
+        text, confidence = recognize(crop, lang, region_psm, data_dir)
+        if (boxes and region_psm == 6 and "chi_sim" in lang.split("+")
+                and confidence and sum(confidence)/len(confidence) < 90
+                and crop.width * crop.height <= 30_000_000):
+            smaller = crop.resize((int(crop.width*.75), int(crop.height*.75)), Image.Resampling.BICUBIC)
+            candidate, other = recognize(smaller, lang, region_psm, data_dir)
+            accepted = bool(other and sum(other)/len(other) >= sum(confidence)/len(confidence) + 2
+                            and meaningful(candidate) >= meaningful(text)
+                            and numeric_context(candidate) == numeric_context(text))
+            column_retries.append({"region": index+1, "scale": .75, "selected": accepted,
+                                   "disagreement": candidate != text})
+            if accepted:
+                text, confidence = candidate, other
         parts.append(text)
         scores.extend(confidence)
     retry = None
@@ -218,6 +237,8 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
     mean = round(sum(scores)/len(scores), 1) if scores else None
     info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": len(parts) - int(mode == "heading_columns"),
             "low_confidence_words": sum(score < 50 for score in scores)}
+    if column_retries:
+        info["column_retries"] = column_retries
     if retry:
         info["retry"] = retry
     info["split_digits"] = any(re.search(r"\d[ \t]+\d|\d[ \t]*[.,][ \t]+\d", part) for part in parts)
