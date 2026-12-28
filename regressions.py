@@ -22,6 +22,15 @@ def main():
         page.draw_rect((50, 150, 250, 300))
         page.insert_text((355, 215), "Legend: series A")
         assert features(page)["review"] == "page"
+        panel = doc.new_page()
+        panel.draw_rect(panel.rect, fill=(1, 1, 1), color=None)
+        panel.draw_rect((100, 120, 310, 290), fill=(0, .1, .2), color=None)
+        panel.insert_text((85, 305), "A caption extending beyond the edge of the diagram " * 2)
+        region, = features(panel)["regions"]
+        assert fitz.Rect(region).contains(panel.search_for("caption")[0])
+        assert fitz.Rect(region).contains(fitz.Rect(100, 120, 310, 290))
+        panel.insert_text((410, 430), "Legend: series A")
+        assert features(panel)["review"] == "page"
         page = doc.new_page()
         page.insert_text((35, 45), "A heading across both columns with a long title and a measurement")
         for x in (40, 320):
@@ -36,9 +45,9 @@ def main():
         assert layout(image.crop((0, 0, boxes[1][2], image.height)), True)[0] == "page"
         pdf, md = Path(tmp)/"source.pdf", Path(tmp)/"result.md"
         doc.save(pdf)
-        result = process_pdf(pdf, md, pages="2", no_ocr=True)
+        result = process_pdf(pdf, md, pages="3", no_ocr=True)
         assert result["methods"]["text"] == 1
-        assert process_pdf(pdf, md, pages="2", no_ocr=True)["cache_hit"]
+        assert process_pdf(pdf, md, pages="3", no_ocr=True)["cache_hit"]
         assert "A heading" in md.read_text(encoding="utf-8")
         text = "気温 4 2 度、長さ 12. 5 mm"
         md.write_text(text, encoding="utf-8")

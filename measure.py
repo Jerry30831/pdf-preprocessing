@@ -56,6 +56,23 @@ def calc(pdf, md):
         'hybrid_10pct_detail_pages':k10,'hybrid_10pct_detail_total':base+detail10,'saving_10pct_detail_pct':100*(1-(base+detail10)/b),
         'hybrid_25pct_detail_pages':k25,'hybrid_25pct_detail_total':base+detail25,'saving_25pct_detail_pct':100*(1-(base+detail25)/b),
         'hybrid_all_candidate_detail_total':base+sum(candidate_bills),'saving_all_candidate_detail_pct':100*(1-(base+sum(candidate_bills))/b)}
+    # Use the same pixel bounds as 144 dpi detail rendering, including full fallbacks.
+    detail = 0
+    full_pages = 0
+    with fitz.open(pdf) as doc:
+        for entry in v["pages"]:
+            n = entry["page"]
+            if n not in v["visual_candidates"]:
+                continue
+            if not entry["regions"]:
+                full_pages += 1
+                detail += page_bills[n-1]
+                continue
+            for box in entry["regions"]:
+                rect = (fitz.Rect(box) & doc[n-1].rect) * fitz.Matrix(2, 2)
+                detail += billing_image_tokens(rect.irect.width, rect.irect.height)
+    results.update(region_fallback_pages=full_pages, hybrid_all_region_detail_total=base+detail,
+                   saving_all_region_detail_pct=100*(1-(base+detail)/b))
     return results
 
 

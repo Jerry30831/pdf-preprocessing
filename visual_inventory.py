@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = 4
+VERSION = 5
 
 
 def digest(path):
@@ -34,11 +34,98 @@ def select_pages(spec, count):
     return sorted(result)
 
 
+def panel_regions(page, images, paths, lines):
+    """Localize filled diagrams and tables while retaining their surrounding labels."""
+    import fitz
+    bounds = page.rect
+    seeds = [fitz.Rect(i["bbox"]) & bounds for i in images]
+    cells = []
+    for path in paths:
+        rect, fill = path["rect"], path.get("fill")
+        if fill and min(fill) < .65 and rect.width > 18 and rect.height > 10:
+            if rect.height >= 45:
+                seeds.append(rect)
+            else:
+                cells.append(rect)
+    if not seeds and not cells:
+        return []
+    for cell in cells:
+        if not any(r.contains(cell) for r in seeds):
+            seeds.append(cell)
+    if not seeds or len(seeds) > 50:
+        return []
+    # Join aligned header cells before extending over the table body.
+    groups = []
+    for r in sorted(seeds, key=lambda r:(r.y0,r.x0)):
+        box = fitz.Rect(r)
+        for other in list(groups):
+            if (box + (-3,-3,3,3)).intersects(other):
+                box |= other
+                groups.remove(other)
+        groups.append(box)
+    clips = []
+    for box in groups:
+        if box.height < 45:
+            below = [line for line in lines if box.y1 <= line.y0 <= box.y1+240
+                     and line.x0 >= box.x0-3 and line.x1 <= box.x1+3]
+            for line in sorted(below,key=lambda x:x.y0):
+                if line.y0 > box.y1+18:
+                    break
+                box |= line
+        clip = (box + (-14,-20,14,22)) & bounds
+        for line in lines:
+            if clip.intersects(line) and line.width < box.width*1.25:
+                clip |= line
+        # Never cut a caption or a table row in half.
+        for line in lines:
+            if clip.intersects(line) and not clip.contains(line):
+                clip |= line
+        clips.append(clip & bounds)
+    # Include all shaded rows beneath a table header.
+    for clip in clips:
+        for path in sorted(paths, key=lambda p:p["rect"].y0):
+            rect, fill = path["rect"], path.get("fill")
+            if (fill and min(fill) >= .8 and 10 < rect.height <= 40
+                    and rect.x0 >= clip.x0 and rect.x1 <= clip.x1 and clip.y0 <= rect.y0 <= clip.y1+8):
+                clip |= rect
+    # Keep text and diagrams together when the two padded regions overlap.
+    merged = []
+    for box in clips:
+        for other in list(merged):
+            if box.intersects(other):
+                box |= other
+                merged.remove(other)
+        merged.append(box)
+    if len(merged)>8 or sum(r.get_area() for r in merged)>bounds.get_area()*.75:
+        return []
+    for path in paths:
+        r, fill = path["rect"], path.get("fill")
+        if any(box.contains(r) for box in merged):
+            continue
+        if fill and min(fill) >= .78 and (r.width >= bounds.width*.6 or r.height < 3):
+            continue
+        if fill and min(fill) > .7 and r.height <= 27 and r.width < 110 and any(
+                r.intersects(label) for label in lines):
+            continue
+        if r.width < 17 and r.height < 18 and any(
+                (r + (-12,-12,12,12)).intersects(label) for label in lines):
+            continue
+        if fill and min(fill) >= .8 and r.height < 42 and any(
+                box.y0 <= r.y0 <= box.y1+14 and r.x0 >= box.x0 and r.x1 <= box.x1 for box in merged):
+            continue
+        if fill and r.width <= 3 and r.height < 70:
+            continue
+        if r.height <= 2 and fill and all(item[0] == "re" for item in path["items"]):
+            continue
+        return []
+    return [list(r) for r in sorted(merged,key=lambda b:(b.y0,b.x0))]
+
+
 def regions(page, images, paths, reasons):
     """Return conservative review hints in unrotated PDF points."""
     import fitz
     bounds = page.rect
-    if (page.rotation or not page.get_text().strip() or len(paths) > 120
+    if (page.rotation or not page.get_text().strip() or len(paths) > 200
             or len(images) > 20 or any(r not in ("embedded_image", "vector_drawings_or_arrows", "spatial_text_layout", "arrow_text_symbol")
                                       for r in reasons)):
         return []
@@ -48,7 +135,14 @@ def regions(page, images, paths, reasons):
     labels = [fitz.Rect(line["bbox"]) for line in lines]
     if not boxes or any(path.get("width", 0) and path["width"] > 8 for path in paths):
         return []
-    if len(labels) > 300 or any(len(path["items"]) > 200 for path in paths):
+    if len(labels) > 300 or any(len(path["items"]) > 1000 for path in paths):
+        return []
+    if not any(re.match(r"^(?:legend\b|凡例|图例|圖例)", "".join(span["text"] for span in line["spans"]).strip(), re.I)
+               for line in lines):
+        panels = panel_regions(page, images, paths, labels)
+        if panels:
+            return panels
+    if len(paths) > 120 or any(len(path["items"]) > 200 for path in paths):
         return []
     # Preserve zero-width lines and join nearby components before attaching labels.
     pending = [box + (-4, -4, 4, 4) for box in boxes]

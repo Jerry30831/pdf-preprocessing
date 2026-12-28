@@ -65,3 +65,7 @@ All 23 synthetic cases matched after whitespace removal (9 default, 8 extended, 
 ## v18
 
 Native prose columns and adjacent figures are separated from tables. Mixed pages use image-only supplemental OCR with low-confidence regions flagged for review. All 23 synthetic cases matched after whitespace removal, including column order and 222 numeric pairs. Repeated single-column text passed the segmentation check.
+
+## v20
+
+Detail crops include captions. Detached legends trigger full-page review. The measure.py saving_all_region_detail_pct estimate includes all text, overview sheets, every candidate crop and full-page fallbacks.
