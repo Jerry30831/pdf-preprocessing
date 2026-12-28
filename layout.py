@@ -20,6 +20,10 @@ TEXT = {
     "chi_sim": ("北京的气温明显上升", "上海的天气晴朗", "广州的风力逐渐减弱"),
     "chi_tra": ("北京的氣溫明顯上升", "上海的天氣晴朗", "廣州的風力逐漸減弱"),
 }
+HELD_OUT = {
+    "chi_sim": ("学校图书馆开放时间", "设备运行状态正常", "每月销售收入增加"),
+    "chi_tra": ("學校圖書館開放時間", "設備運行狀態正常", "每月銷售收入增加"),
+}
 EXTRA_TEXT = {
     "chi_sim": ("研究报告显示结果", "实验数据分析方法", "城市人口持续增长"),
     "chi_tra": ("研究報告顯示結果", "實驗數據分析方法", "城市人口持續增長"),
@@ -143,7 +147,10 @@ if __name__ == "__main__":
     parser.add_argument("--sim-font", type=Path, help="Optional local simplified Chinese font")
     parser.add_argument("--tra-font", type=Path, help="Optional local traditional Chinese font")
     parser.add_argument("--extended", action="store_true", help="Additional Chinese samples")
+    parser.add_argument("--additional", action="store_true", help="Additional CJK validation set")
     args = parser.parse_args()
+    if args.additional:
+        TEXT.update(HELD_OUT)
     if args.extended:
         TEXT.update(EXTRA_TEXT)
     if args.sim_font:
@@ -154,7 +161,7 @@ if __name__ == "__main__":
         root = args.work or Path(tmp)
         root.mkdir(exist_ok=True, parents=True)
         print(json.dumps(diagrams(root)), flush=True)
-        for language in EXTRA_TEXT if args.extended else TEXT:
+        for language in EXTRA_TEXT if args.extended else HELD_OUT if args.additional else TEXT:
             for mode in (("vertical", "3") if args.extended else ("vertical", "2", "3")):
                 result = evaluate(root, language, mode)
                 print(json.dumps(result, ensure_ascii=False), flush=True)

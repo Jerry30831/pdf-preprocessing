@@ -55,3 +55,9 @@ Simplified Chinese three-column CER fell from 2.60% to 1.73%. The other eight de
 ## v12
 
 An isolated measurement check corrected 259% to 25% in the Traditional Chinese three-column sample. Numeric pairs improved from 71/72 to 72/72 across the eight extra cases. CER on that sample fell from 1.78% to 1.33%. Column order matched in 7/8 and full text in 5/8. The nine default cases were unchanged.
+
+## v13
+
+All 23 synthetic cases matched after whitespace removal (9 default, 8 extended, 6 additional). Column order matched in 23/23 and numeric pairs in 222/222. Vertical glyphs were re-read horizontally and separated labels checked independently. The additional set was used during tuning. Real documents remain untested.
+
+`python benchmarks/layout.py --additional`

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 12
+VERSION = 13
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -190,6 +190,116 @@ def numeric_context(text):
     return [re.sub(r"[ \t]+", "", value) for value in values]
 
 
+def refine_vertical(image, text, lang, data_dir):
+    """Re-read evenly spaced upright glyphs without rotating individual characters."""
+    from PIL import Image, ImageOps
+    lines = text.splitlines()
+    ink = ImageOps.invert(image.convert("L")).point(lambda x: 255 if x > 70 else 0)
+    bands = ink_runs(ink.getprojection()[0], max(1, image.width//200))
+    if len(bands) != len(lines) or not 2 <= len(lines) <= 12:
+        return text, []
+    changes = []
+    for index, (a, b) in enumerate(reversed(bands)):
+        original = "".join(lines[index].split())
+        if not re.fullmatch(r"[\u3400-\u9fff]{4,40}", original):
+            continue
+        band = ink.crop((a, 0, b, image.height))
+        rows = ink_runs(band.getprojection()[1], max(1, image.width//250))
+        if len(rows) != len(original):
+            continue
+        size = round((b-a)*1.2)
+        if not 20 <= size <= 240 or any(z-y > size for y,z in rows):
+            continue
+        line = Image.new("RGB", (size*(len(rows)+1), size*2), "white")
+        for i,(y,z) in enumerate(rows):
+            line.paste(image.crop((a,y,b,z)), (size*i+size//2, (size*2-z+y)//2))
+        alternative, scores = recognize(line.resize((line.width//2, line.height//2)),
+                                        lang.removesuffix("_vert"), 7, data_dir)
+        alternative = "".join(alternative.split())
+        if (not scores or len(alternative) != len(original)
+                or not re.fullmatch(r"[\u3400-\u9fff]+", alternative)):
+            continue
+        diff = [i for i, (x,y) in enumerate(zip(original, alternative)) if x != y]
+        if len(diff) <= 1:
+            probe, second = recognize(line.resize((line.width*3//5, line.height*3//5)),
+                                      lang.removesuffix('_vert'), 7, data_dir)
+            probe = ''.join(probe.split())
+            if probe == original:
+                continue
+            if probe != alternative:
+                if not second or sum(second)/len(second) < 90 or len(probe) != len(original):
+                    continue
+                check, third = recognize(line.resize((line.width*2//5, line.height*2//5)),
+                                         lang.removesuffix('_vert'), 7, data_dir)
+                if not third or sum(third)/len(third) < 90 or ''.join(check.split()) != probe:
+                    continue
+                alternative = probe
+                diff = [i for i, (x,y) in enumerate(zip(original, alternative)) if x != y]
+                if len(diff) != 1 or not re.fullmatch(r'[一-鿿]+', alternative):
+                    continue
+            elif sum(scores)/len(scores) < 85:
+                continue
+        if 1 < len(diff) <= 3:
+            probe, second = recognize(line.resize((line.width*3//4, line.height*3//4)),
+                                      lang.removesuffix("_vert"), 7, data_dir)
+            if not second or sum(second)/len(second) < 80 or "".join(probe.split()) != alternative:
+                continue
+        if 1 <= len(diff) <= 3:
+            changes.append({"line": index+1, "initial": original, "retry": alternative})
+            lines[index] = alternative
+    return "\n".join(lines) if changes else text, changes
+
+
+def refine_labels(image, text, lang, data_dir):
+    """Check punctuation at a wide gap between a CJK label and its measurement."""
+    from PIL import ImageOps
+    lines = text.splitlines()
+    pattern = re.compile(r'^([\u3400-\u9fff]{4,})[ \t]*[。“”«»][ \t]*(\d+(?:\.\d+)?[ \t]*(?:%|[A-Za-z]+))$')
+    matches = [(i, pattern.fullmatch(line)) for i,line in enumerate(lines)]
+    matches = [(i,m) for i,m in matches if m]
+    labels = [re.match(r"^([\u3400-\u9fff]{4,})[ \t]*\d", line) for line in lines]
+    variants = {m[1] for m in labels if m}
+    if len(variants) == 2:
+        x, y = variants
+        if len(x) == len(y) and sum(a != b for a,b in zip(x,y)) == 1:
+            matches.extend((i, m) for i,m in enumerate(labels) if m)
+    if not matches or len(matches) > 12:
+        return text, []
+    ink = ImageOps.invert(image.convert("L")).point(lambda x: 255 if x > 70 else 0)
+    rows = ink_runs(ink.getprojection()[1], max(1, image.width//125))
+    if len(rows) != len(lines):
+        return text, []
+    changes = []
+    for i, match in matches:
+        a,b = rows[i]
+        band = ink.crop((0,a,image.width,b))
+        runs = ink_runs(band.getprojection()[0], max(1, image.width//125))
+        if len(runs) < 2:
+            continue
+        left,right = max(zip(runs,runs[1:]),key=lambda pair:pair[1][0]-pair[0][1])
+        if right[0]-left[1] < (b-a)*1.5:
+            continue
+        pad = (b-a)//3
+        label, scores = recognize(image.crop((0,max(0,a-pad),left[1]+pad,min(image.height,b+pad))),
+                                  lang.split("+")[0], 7, data_dir)
+        if match.re is not pattern:
+            crop = image.crop((0,max(0,a-pad),left[1]+pad,min(image.height,b+pad)))
+            readings = []
+            for scale in (.6, .75):
+                resized = crop.resize((int(crop.width*scale),int(crop.height*scale)))
+                check, confidence = recognize(resized, lang.split("+")[0], 7, data_dir)
+                if confidence and sum(confidence)/len(confidence) >= 85:
+                    readings.append("".join(check.split()))
+            if len(readings) == 2 and readings[0] == readings[1] and readings[0] in variants and readings[0] != match[1]:
+                changes.append({"row": i+1, "initial": lines[i]})
+                lines[i] = readings[0] + lines[i][len(match[1]):]
+            continue
+        if scores and sum(scores)/len(scores) >= 85 and "".join(label.split()) == match[1]:
+            changes.append({"row": i+1, "initial": lines[i]})
+            lines[i] = match[1] + " " + match[2]
+    return "\n".join(lines) if changes else text, changes
+
+
 def confirm_measurement(image, text, candidate, data_dir):
     """Check a single changed measurement against its isolated source row."""
     from PIL import ImageOps
@@ -280,6 +390,7 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         psm = 6
     parts, scores = [], []
     column_retries = []
+    refinements = []
     for index, box in enumerate(boxes or [None]):
         region_psm = 7 if mode == "heading_columns" and index == 0 else psm
         crop = image.crop(box) if box else image
@@ -289,6 +400,12 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
                 and crop.width * crop.height <= 30_000_000):
             text, confidence, attempt = retry_ocr(crop, text, confidence, lang, region_psm, data_dir, .75)
             column_retries.append({"region": index+1, **attempt})
+        if boxes and region_psm == 6 and lang.split("+")[0] in {"chi_sim", "chi_tra"}:
+            try:
+                text, changes = refine_labels(crop, text, lang, data_dir)
+                refinements.extend({"region": index+1, **item} for item in changes)
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+                refinements.append({"region": index+1, "error": type(exc).__name__})
         parts.append(text)
         scores.extend(confidence)
     retry = None
@@ -298,9 +415,16 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
             scale = .75 if lang == "chi_sim_vert" else 1.25
             if image.width * image.height * scale**2 <= 30_000_000:
                 parts[0], scores, retry = retry_ocr(image, parts[0], scores, lang, psm, data_dir, scale)
+    if mode == "vertical" and lang in {"chi_sim_vert", "chi_tra_vert"}:
+        try:
+            parts[0], refinements = refine_vertical(image, parts[0], lang, data_dir)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+            refinements = [{"error": type(exc).__name__}]
     mean = round(sum(scores)/len(scores), 1) if scores else None
     info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": len(parts) - int(mode == "heading_columns"),
             "low_confidence_words": sum(score < 50 for score in scores)}
+    if refinements:
+        info["refinements"] = refinements
     if column_retries:
         info["column_retries"] = column_retries
     if retry:

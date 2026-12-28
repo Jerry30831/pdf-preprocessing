@@ -72,6 +72,11 @@ def main():
                     text, _, meta = retry_ocr(image, "Reading 259%", [70], "chi_tra+eng", 6, None, .75)
                     assert text == expected
                     assert bool(meta.get("confirmed_measurement")) == (third == "25 %")
+        for old, new in (("Reading -25%", "Reading 25%"), ("Date 2025-02-10", "Date 2025-02-11"),
+                         ("Reading 42 kg 25%", "Reading 42 kg 26%"), ("Reading 25 kg", "Reading 25 g")):
+            with patch("preprocess.recognize", return_value=(new, [95])):
+                result, _, meta = retry_ocr(image, old, [65], "chi_sim+eng", 6, None, .75)
+                assert result == old and meta["numeric_conflict"]
     print("PASS: split digit search,  detached legend, heading layout, single column, shared engine and cache")
 
 
