@@ -9,7 +9,7 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import layout, process_pdf, retry_ocr
+from preprocess import layout, process_pdf, retry_ocr, native_reading_order
 from unittest.mock import patch
 from visual_inventory import features
 from search import search
@@ -77,6 +77,33 @@ def main():
             with patch("preprocess.recognize", return_value=(new, [95])):
                 result, _, meta = retry_ocr(image, old, [65], "chi_sim+eng", 6, None, .75)
                 assert result == old and meta["numeric_conflict"]
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.draw_rect((305,100,550,220), fill=(.1,.2,.3))
+            for i in range(6):
+                page.insert_text((40,120+i*18), str(i+1))
+                page.insert_text((100,120+i*18), f"{i+1}.25")
+                page.insert_text((180,120+i*18), f"{i+2}.50")
+            page.insert_text((340,120), "1 2 3")
+            page.insert_text((340,170), "Legend")
+            body, _ = native_reading_order(page)
+            assert "1 | 1.25 | 2.50" in body and "6 | 6.25 | 7.50" in body
+            assert body.index("6 | 6.25") < body.index("[Figure labels]") < body.index("1 2 3")
+            page = doc.new_page()
+            page.insert_text((70,50), "A heading across the full width of the article")
+            for x, label in ((35, "Left"), (312, "Right")):
+                for i in range(20):
+                    page.insert_text((x,110+i*20), f"{label} column example number {i+1} of 20")
+            body, columns = native_reading_order(page)
+            assert columns and body.rindex("Left") < body.index("Right")
+        with fitz.open() as doc:
+            page = doc.new_page(width=520, height=220)
+            for i in range(4):
+                page.insert_text((24,45+i*45), "東京の気温は42度です。明日は晴れです。",
+                                 fontsize=19, fontname="japan")
+            pix = page.get_pixmap(dpi=300)
+            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            assert layout(image, True)[0] == "page"
     print("PASS: split digit search,  detached legend, heading layout, single column, shared engine and cache")
 
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory
 
-VERSION = 13
+VERSION = 18
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -146,6 +146,12 @@ def column_spans(ink, w, h):
         bounds = ink.crop((a, 0, b, ink.height)).getbbox()
         if b-a < w*.12 or bounds[3]-bounds[1] < h*.12:
             return []
+    # A punctuation gap repeated at the same position can resemble a gutter.
+    # Require more than one typical line height of clear space between columns.
+    rows = ink_runs(ink.getprojection()[1], max(1, h//250))
+    heights = sorted(b-a for a,b in rows)
+    if heights and min(b[0]-a[1] for a,b in zip(spans, spans[1:])) < heights[len(heights)//2]:
+        return []
     return spans
 
 
@@ -553,6 +559,155 @@ def main():
     print(json.dumps(result, ensure_ascii=False))
 
 
+def side_panels(page, blocks):
+    """Keep text inside a filled figure separate from adjacent tabular rows."""
+    import fitz
+    if page.rotation or len(blocks) < 8:
+        return None
+    panels = []
+    try:
+        paths = page.get_drawings()
+    except (ValueError, RuntimeError):
+        return None
+    for path in paths:
+        rect, fill = path["rect"], path.get("fill")
+        if (not fill or min(fill) > .92 or rect.width < page.rect.width*.18
+                or rect.height < 45 or rect.get_area() > page.rect.get_area()*.4):
+            continue
+        inner = [b for b in blocks if rect.contains(fitz.Rect(b[:4]))]
+        neighbors = [b for b in blocks if b[2] < rect.x0 and rect.y0 <= b[1] < rect.y1]
+        if len(inner) >= 2 and len(neighbors) >= 3 and all(
+                len(b[4].strip().splitlines()) >= 2 for b in neighbors[:3]):
+            panels.append((rect, inner))
+    if not panels:
+        return None
+    if any(a.intersects(b) for i,(a,_) in enumerate(panels) for b,_ in panels[i+1:]):
+        return None
+    sections = []
+    for block in blocks:
+        if any(block in inner for _,inner in panels):
+            continue
+        text = block[4].strip()
+        if any(block[2] < rect.x0 and rect.y0 <= block[1] <= rect.y1+45 for rect,_ in panels):
+            text = " | ".join(text.splitlines())
+        sections.append((block[1], block[0], text))
+    for rect, inner in panels:
+        text = "\n".join(b[4].strip() for b in sorted(inner, key=lambda b:(b[1],b[0])))
+        # End a table at the last aligned row rather than at a fixed page offset.
+        rows = [b for b in blocks if b[2] < rect.x0 and rect.y0 <= b[1] <= rect.y1+45
+                and len(b[4].strip().splitlines()) >= 2]
+        sections.append((max(b[1] for b in rows), rect.x0, "[Figure labels]\n"+text))
+    return "\n".join(t for _,_,t in sorted(sections))
+
+
+def native_reading_order(page):
+    """Use block order for dense prose columns, preserving spanning headers and footers."""
+    blocks = [b for b in page.get_text("blocks") if b[6] == 0 and b[4].strip()]
+    panels = side_panels(page, blocks)
+    if panels:
+        return panels, False
+    midpoint = page.rect.width / 2
+    left = [b for b in blocks if b[2] <= midpoint+2]
+    right = [b for b in blocks if b[0] >= midpoint-2 and b not in left]
+    def prose(items):
+        return [b for b in items if b[2]-b[0] > page.rect.width*.26 and meaningful(b[4]) >= 12]
+    a, b = prose(left), prose(right)
+    if min(len(a),len(b)) < 8 or page.rotation:
+        return clean(page.get_text("text", sort=True)), False
+    top = max(min(x[1] for x in a),min(x[1] for x in b))
+    bottom = min(max(x[3] for x in a),max(x[3] for x in b))
+    if bottom-top < page.rect.height*.35:
+        return clean(page.get_text("text", sort=True)), False
+    start = min(min(x[1] for x in a),min(x[1] for x in b))
+    spanning = [x for x in blocks if x not in left and x not in right and x[3] <= top]
+    if spanning:
+        start = max(start, max(x[3] for x in spanning))
+    end = max(max(x[3] for x in a),max(x[3] for x in b))
+    head = [x for x in blocks if x[3] <= start+1]
+    tail = [x for x in blocks if x[1] >= end-1]
+    body = [x for x in blocks if x not in head and x not in tail]
+    if any(x not in left and x not in right for x in body):
+        return clean(page.get_text("text", sort=True)), False
+    groups = [head, [x for x in body if x in left], [x for x in body if x in right], tail]
+    return "\n\n".join("\n".join(x[4].strip() for x in sorted(group,key=lambda x:(x[1],x[0])))
+                          for group in groups if group), True
+
+
+def screenshot_labels(image, data_dir, identifiers):
+    """Find aligned light strips on a dark background and verify individual labels."""
+    from PIL import ImageOps
+    if image.width < 400 or image.height < 150:
+        return []
+    gray = image.convert("L")
+    if sum(gray.histogram()[:100]) < image.width*image.height*.45:
+        return []
+    mask = gray.point(lambda x: 255 if x >= 205 else 0)
+    # A stable row gutter separates a typical list of labels from the illustration.
+    sample = mask.crop((0,0,image.width//4,image.height))
+    rows = ink_runs(sample.getprojection()[1], 1)
+    if not 4 <= len(rows) <= 40:
+        return []
+    labels = []
+    for a,b in rows:
+        if not 12 <= b-a <= 70:
+            continue
+        band = sample.crop((0,a,sample.width,b))
+        bounds = band.getbbox()
+        if not bounds or bounds[2]-bounds[0] < (b-a)*4:
+            continue
+        left, right = bounds[0], bounds[2]
+        crop = image.crop((left+int((b-a)*3.6),a+2,right-2,b-2))
+        if crop.width < 20:
+            continue
+        scaled = ImageOps.expand(crop.resize((crop.width*2,crop.height*2)),border=10,fill="white")
+        value, scores = recognize(scaled,"eng",7,data_dir)
+        if not scores or sum(scores)/len(scores) < 80 or meaningful(value) < 5:
+            continue
+        # A high average score can conceal a wrong identifier. Require independent
+        # support from the document text for mixed letter/digit codes.
+        match = re.match(r"^([A-Z][A-Z0-9]{1,5})\s*\|\s*(.+)$", value)
+        if not match or not any(c.isdigit() for c in match[1]):
+            continue
+        code = match[1]
+        if code not in identifiers:
+            normalized = code[0] + code[1:].replace("O", "0")
+            if normalized not in identifiers:
+                continue
+            code = normalized
+        value = code + " | " + match[2]
+        labels.append({"text":value,"confidence":round(sum(scores)/len(scores),1),
+                       "bbox":[left,a,right,b]})
+    return labels
+
+
+def image_supplement(page, lang, dpi, data_dir, identifiers):
+    import fitz
+    from PIL import Image
+    parts, scores, regions = [], [], []
+    for item in page.get_image_info():
+        rect = fitz.Rect(item["bbox"]) & page.rect
+        if rect.is_empty:
+            continue
+        pix = page.get_pixmap(clip=rect, dpi=dpi, alpha=False)
+        image = Image.frombytes("RGB", (pix.width,pix.height),pix.samples)
+        text, words = recognize(image, lang, 11, data_dir)
+        confidence = round(sum(words)/len(words), 1) if words else None
+        accepted = bool(confidence is not None and confidence >= 70 and meaningful(text) >= 4)
+        regions.append({"bbox":list(rect),"words":len(words),"confidence":confidence,
+                        "accepted":accepted})
+        if accepted:
+            parts.append(text)
+        elif "eng" in lang.split("+"):
+            labels = screenshot_labels(image, data_dir, identifiers)
+            if labels:
+                regions[-1]["labels"] = labels
+                parts.extend(item["text"] for item in labels)
+        scores.extend(words)
+    return "\n\n".join(parts), {"layout":"image_regions","regions":regions,
+           "mean_word_confidence":round(sum(scores)/len(scores),1) if scores else None,
+           "review_required":True,"split_digits":any(re.search(r"\d[ \t]+\d",x) for x in parts)}
+
+
 def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_dir=None,
                 dpi=300, vertical=False, psm=None, min_chars=30, force_ocr=False,
                 no_ocr=False, allow_mineru=False, mineru_language="japan",
@@ -605,9 +760,13 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
             except (OSError, ValueError, KeyError):
                 pass
         records = {}
+        identifiers = set()
+        if not a.no_ocr and not a.force_ocr and "eng" in required:
+            for number in selected:
+                identifiers.update(re.findall(r"\b[A-Z]\d{2,5}\b", doc[number-1].get_text()))
         for n in selected:
             page = doc[n-1]
-            native = clean(page.get_text("text", sort=True))
+            native, columns = native_reading_order(page)
             count = meaningful(native)
             features = visual_pages[n]
             mixed = count > 0 and bool(features["image_count"] or "image_detection_failed" in features["reasons"])
@@ -624,6 +783,19 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
                 note = "Local OCR language packs unavailable: " + ", ".join(missing)
             else:
                 try:
+                    if (mixed and count >= a.min_chars and not a.force_ocr and a.psm is None
+                            and not a.vertical and not page.rotation and features["image_count"]
+                            and features["image_coverage_approx"] < .5):
+                        supplement, info = image_supplement(page, a.ocr_lang, a.dpi, data_dir, identifiers)
+                        info["native_columns"] = columns
+                        content = native
+                        if supplement:
+                            content += "\n\n[Image OCR; verify against original]\n" + supplement
+                        records[n] = {"method":"ocr","text":content,"ocr":info,
+                                      "note":"Native text with image-only OCR. Check visual inventory."}
+                        if any(not r["accepted"] for r in info["regions"]):
+                            records[n]["note"] += " Some image text unverified; inspect original."
+                        continue
                     ocr, info, weak = ocr_page(page, a.ocr_lang, a.dpi, psm, data_dir, a.psm is None and not a.vertical)
                     if weak or info["mean_word_confidence"] is None or info["mean_word_confidence"] < 50:
                         note = "Insufficient or low-confidence OCR; inspect original."

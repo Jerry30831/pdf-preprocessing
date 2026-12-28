@@ -61,3 +61,7 @@ An isolated measurement check corrected 259% to 25% in the Traditional Chinese t
 All 23 synthetic cases matched after whitespace removal (9 default, 8 extended, 6 additional). Column order matched in 23/23 and numeric pairs in 222/222. Vertical glyphs were re-read horizontally and separated labels checked independently. The additional set was used during tuning. Real documents remain untested.
 
 `python benchmarks/layout.py --additional`
+
+## v18
+
+Native prose columns and adjacent figures are separated from tables. Mixed pages use image-only supplemental OCR with low-confidence regions flagged for review. All 23 synthetic cases matched after whitespace removal, including column order and 222 numeric pairs. Repeated single-column text passed the segmentation check.
