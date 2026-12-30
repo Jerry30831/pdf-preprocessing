@@ -9,7 +9,7 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import unique_image_lines, deskew_text, paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
+from preprocess import grid_cells, unique_image_lines, deskew_text, paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
 from unittest.mock import patch
 from visual_inventory import features, content_images, inventory, render_details
 from search import search
@@ -51,6 +51,16 @@ def main():
         assert boxes[0][3] == boxes[1][1] == boxes[2][1]
         assert boxes[1][2] == boxes[2][0]
         assert layout(image.crop((0, 0, boxes[1][2], image.height)), True)[0] == "page"
+        from PIL import ImageDraw
+        grid = Image.new("RGB", (600,400), "white")
+        draw = ImageDraw.Draw(grid)
+        for x in (50,300,550):
+            draw.line((x,80,x,320),fill="black",width=2)
+        for y in (80,200,320):
+            draw.line((50,y,550,y),fill="black",width=2)
+        assert len(grid_cells(grid)) == 2
+        draw.text((60,40), "Heading", fill="black")
+        assert not grid_cells(grid)
         with fitz.open() as sample:
             columns = sample.new_page(width=600, height=700)
             for x in (30, 320):

@@ -89,3 +89,7 @@ After deskewing, the measurement column and individual row are checked separatel
 ## v25
 
 Duplicate OCR lines already present in the text layer within the same image are excluded. Synthetic tests covered full overlap, partial overlap and repeated text outside the image.
+
+## v26
+
+Scanned pages containing only a closed ruled table are read cell by cell. Three synthetic six-row, three-column tables in Japanese, Simplified Chinese and Traditional Chinese matched all labels and 36 value-unit pairs.

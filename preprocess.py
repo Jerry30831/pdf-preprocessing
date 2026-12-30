@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 24
+VERSION = 25
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -490,6 +490,99 @@ def deskew_text(image, cjk):
     return rotated, mode, boxes, angle
 
 
+def grid_cells(image):
+    """Recognize a closed rectangular grid with continuous row and column lines."""
+    from PIL import ImageOps
+    ink = ImageOps.invert(image.convert("L")).point(lambda n: 1 if n > 90 else 0)
+    w, h = ink.size
+    data = ink.tobytes()
+    horizontal = [sum(data[i:i+w]) >= w*.55 for i in range(0, len(data), w)]
+    vertical = [sum(data[i::w]) >= h*.4 for i in range(w)]
+    xs, ys = ink_runs(vertical, 2), ink_runs(horizontal, 2)
+    if not (3 <= len(xs) <= 9 and 3 <= len(ys) <= 21):
+        return []
+    if (len(xs)-1)*(len(ys)-1) > 60 or any(b-a > 15 for a,b in xs+ys):
+        return []
+    for x,y in ((sum(a)//2,sum(b)//2) for a in xs for b in ys):
+        if not ink.crop((x-3,y-3,x+4,y+4)).getbbox():
+            return []
+    for bands in (xs,ys):
+        if any(b[0]-a[1] < 40 for a,b in zip(bands,bands[1:])):
+            return []
+    # Do not replace prose outside the grid with table-only output.
+    bounds = (xs[0][0], ys[0][0], xs[-1][1], ys[-1][1])
+    outside = ink.copy()
+    outside.paste(0, (bounds[0]-4, bounds[1]-4, bounds[2]+4, bounds[3]+4))
+    if outside.getbbox():
+        return []
+    return [[(a[1]+2,c[1]+2,b[0]-2,d[0]-2) for a,b in zip(xs,xs[1:])]
+            for c,d in zip(ys,ys[1:])]
+
+
+def read_grid(image, lang, data_dir):
+    cells = grid_cells(image)
+    if not cells:
+        return None
+    lines, scores, changes = [], [], []
+    for row in cells:
+        values = []
+        for box in row:
+            crop = image.crop(box)
+            if crop.convert("L").getextrema()[0] >= 180:
+                values.append("")
+                continue
+            text, confidence = recognize(crop, lang, 7, data_dir)
+            if not text or not confidence:
+                return None
+            if "eng" in lang.split("+") and re.fullmatch(r"[-+−]?\d+(?:[.,]\d+)?\s*[a-zA-Z%]+", text):
+                alternate, second = recognize(crop, "eng", 7, data_dir)
+                if second and min(second) >= 70 and numeric_context(text.lower()) == numeric_context(alternate.lower()):
+                    text, confidence = alternate, second
+            elif lang.startswith("chi_sim") and re.search(r"[\u3400-\u9fff]", text):
+                alternate, second = recognize(crop.resize((crop.width//2,crop.height//2)), lang, 7, data_dir)
+                if (second and min(second) >= 85 and sum(second)/len(second) >= sum(confidence)/len(confidence)+3
+                        and numeric_context(text) == numeric_context(alternate)
+                        and meaningful(text) == meaningful(alternate)):
+                    text, confidence = alternate, second
+            scores.extend(confidence)
+            values.append(text)
+        lines.append(values)
+    if "eng" in lang.split("+"):
+        from PIL import ImageOps
+        for col, values in enumerate(zip(*lines)):
+            units = [re.fullmatch(r"[-+−]?\d+(?:[.,]\d+)?\s*([a-zA-Z%]+)", value) for value in values]
+            expected = [m[1] for m in units if m]
+            if len(expected) < 3 or len(set(u.lower() for u in expected)) != 1:
+                continue
+            for i, match in enumerate(units):
+                if not values[i] or (match and match[1] == expected[0]):
+                    continue
+                crop = image.crop(cells[i][col])
+                alternate, confidence = recognize(crop, "eng", 7, data_dir)
+                if not confidence or min(confidence) < 75:
+                    tight = ImageOps.invert(crop.convert("L")).point(lambda n: 255 if n > 80 else 0).getbbox()
+                    if not tight:
+                        continue
+                    small = ImageOps.expand(crop.crop(tight), border=16, fill="white")
+                    check, confidence = recognize(small.resize((small.width//2,small.height//2)), "eng", 7, data_dir)
+                    if numeric_context(check) != numeric_context(alternate):
+                        continue
+                if match and numeric_context(values[i].lower()) != numeric_context(alternate.lower()):
+                    continue
+                if (confidence and min(confidence) >= 75 and re.fullmatch(
+                        r"[-+−]?\d+(?:[.,]\d+)?\s*" + re.escape(expected[0]), alternate)):
+                    changes.append({"row":i+1, "column":col+1, "initial":values[i], "retry":alternate})
+                    lines[i][col] = alternate
+    lines = [" | ".join(row) for row in lines]
+    if not scores or sum(scores)/len(scores) < 60:
+        return None
+    return "\n".join(lines), {"layout":"grid", "languages":lang, "psm":7,
+            "mean_word_confidence":round(sum(scores)/len(scores),1), "columns":len(cells[0]),
+            "rows":len(cells), "low_confidence_words":sum(s < 50 for s in scores),
+            "review_required":True, "refinements":changes,
+            "split_digits":any(re.search(r"\d[ \t]+\d", line) for line in lines)}, False
+
+
 def ocr_page(page, lang, dpi, psm, data_dir, auto):
     from PIL import Image
     pix = page.get_pixmap(dpi=dpi, alpha=False)
@@ -499,6 +592,12 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
     mode, boxes = layout(image, cjk) if auto else ("manual", [])
     angle = None
     if mode == "page" and psm == 6 and image.width * image.height <= 20_000_000:
+        try:
+            grid = read_grid(image, lang, data_dir)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+            grid = None
+        if grid:
+            return grid
         adjusted = deskew_text(image, cjk)
         if adjusted:
             image, mode, boxes, angle = adjusted
