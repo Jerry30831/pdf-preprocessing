@@ -97,3 +97,7 @@ Scanned pages containing only a closed ruled table are read cell by cell. Three 
 ## v27
 
 Ruled tables now retain text above and below the grid. Embedded table images can also be read by cell. Three synthetic tables with headings and notes and three embedded tables matched their labels, values and units across Japanese, Simplified Chinese and Traditional Chinese.
+
+## v28
+
+Multiline cells are read line by line and combined within the same cell. Three synthetic six-row tables in Japanese, Simplified Chinese and Traditional Chinese matched the labels, English details, values and units.

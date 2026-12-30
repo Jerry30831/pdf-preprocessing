@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 26
+VERSION = 27
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -531,6 +531,7 @@ def read_grid(image, lang, data_dir):
     cells = grid_cells(image, margins=margins)
     if not cells:
         return None
+    from PIL import ImageOps
     lines, scores, changes = [], [], []
     for row in cells:
         values = []
@@ -539,14 +540,38 @@ def read_grid(image, lang, data_dir):
             if crop.convert("L").getextrema()[0] >= 180:
                 values.append("")
                 continue
-            text, confidence = recognize(crop, lang, 7, data_dir)
+            ink = ImageOps.invert(crop.convert("L")).point(lambda n: 255 if n > 90 else 0)
+            runs = ink_runs(ink.getprojection()[1], max(1,crop.height//35))
+            multiline = len(runs) > 1
+            if multiline:
+                segments, confidence = [], []
+                for top,bottom in runs:
+                    tight = ink.crop((0,top,crop.width,bottom)).getbbox()
+                    part = ImageOps.expand(crop.crop((tight[0], top, tight[2], bottom)), border=15, fill="white")
+                    result, scores_line = recognize(part, lang, 7, data_dir)
+                    if not result or not scores_line:
+                        return None
+                    if "eng" in lang.split("+") and not re.search(r"[\u3040-\u30ff\u3400-\u9fff]", result):
+                        alt, alt_scores = recognize(part, "eng", 7, data_dir)
+                        if alt_scores and min(alt_scores) >= 80 and numeric_context(alt) == numeric_context(result):
+                            result, scores_line = alt, alt_scores
+                    elif lang.startswith("chi_sim"):
+                        alt, alt_scores = recognize(part.resize((part.width//2, part.height//2)), lang, 7, data_dir)
+                        if (alt_scores and min(alt_scores) >= 75 and min(alt_scores) > min(scores_line)
+                                and meaningful(alt) == meaningful(result) and numeric_context(alt) == numeric_context(result)):
+                            result, scores_line = alt, alt_scores
+                    segments.append(result)
+                    confidence.extend(scores_line)
+                text = " ".join(segments)
+            else:
+                text, confidence = recognize(crop, lang, 7, data_dir)
             if not text or not confidence:
                 return None
             if "eng" in lang.split("+") and re.fullmatch(r"[-+−]?\d+(?:[.,]\d+)?\s*[a-zA-Z%]+", text):
                 alternate, second = recognize(crop, "eng", 7, data_dir)
                 if second and min(second) >= 70 and numeric_context(text.lower()) == numeric_context(alternate.lower()):
                     text, confidence = alternate, second
-            elif lang.startswith("chi_sim") and re.search(r"[\u3400-\u9fff]", text):
+            elif not multiline and lang.startswith("chi_sim") and re.search(r"[\u3400-\u9fff]", text):
                 alternate, second = recognize(crop.resize((crop.width//2,crop.height//2)), lang, 7, data_dir)
                 if (second and min(second) >= 85 and sum(second)/len(second) >= sum(confidence)/len(confidence)+3
                         and numeric_context(text) == numeric_context(alternate)
@@ -556,7 +581,6 @@ def read_grid(image, lang, data_dir):
             values.append(text)
         lines.append(values)
     if "eng" in lang.split("+"):
-        from PIL import ImageOps
         for col, values in enumerate(zip(*lines)):
             units = [re.fullmatch(r"[-+−]?\d+(?:[.,]\d+)?\s*([a-zA-Z%]+)", value) for value in values]
             expected = [m[1] for m in units if m]
