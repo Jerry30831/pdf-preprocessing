@@ -9,7 +9,7 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import grid_cells, unique_image_lines, deskew_text, paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
+from preprocess import check_row_units, grid_cells, unique_image_lines, deskew_text, paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
 from unittest.mock import patch
 from visual_inventory import features, content_images, inventory, render_details
 from search import search
@@ -51,6 +51,21 @@ def main():
         assert boxes[0][3] == boxes[1][1] == boxes[2][1]
         assert boxes[1][2] == boxes[2][0]
         assert layout(image.crop((0, 0, boxes[1][2], image.height)), True)[0] == "page"
+        with fitz.open() as sample:
+            page = sample.new_page(width=550, height=450)
+            for row in range(6):
+                for x, label in [(65, "圧力1"), (222, "12.5 kPa"), (365, "2.5 kg")]:
+                    page.insert_text((x, 115+row*45), label, fontsize=17,
+                                     fontname="japan" if x == 65 else "helv")
+            pix = page.get_pixmap(dpi=200)
+            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            assert layout(image, True) == ("horizontal_rows", [])
+            lines = ["圧力1 12.5 kPa 2.5 kg"]*5 + ["圧力1 12.5 kPa 2.5 ko"]
+            for value, expected in [("2.5 kg", True), ("3.5 kg", False)]:
+                with patch("preprocess.recognize", return_value=(value, [95])):
+                    result, changes = check_row_units(image, "\n".join(lines), None)
+                    assert changes[0]["confirmed"] == expected
+                    assert result.endswith("2.5 kg" if expected else "2.5 ko")
         from PIL import ImageDraw
         grid = Image.new("RGB", (600,400), "white")
         draw = ImageDraw.Draw(grid)

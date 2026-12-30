@@ -105,3 +105,7 @@ Multiline cells are read line by line and combined within the same cell. Three s
 ## v29
 
 Low-confidence Simplified Chinese cells are checked at a smaller scale. Three synthetic tables with negative numbers, decimals and empty cells matched in Japanese, Simplified Chinese and Traditional Chinese.
+
+## v30
+
+The layout detector distinguishes horizontal borderless tables from vertical text. Inconsistent units are checked against individual cells. All 12 synthetic tables in Japanese, Simplified Chinese and Traditional Chinese matched the reference labels, values, units and reading order.

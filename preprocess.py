@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 28
+VERSION = 29
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -85,6 +85,26 @@ def ink_runs(projection, max_gap):
     return spans
 
 
+def aligned_rows(ink):
+    """Distinguish widely spaced horizontal rows from vertical glyphs."""
+    w, h = ink.size
+    rows = ink_runs(ink.getprojection()[1], max(1, h//250))
+    if len(rows) < 3:
+        return False
+    heights = sorted(b-a for a,b in rows)
+    typical = heights[len(heights)//2]
+    gaps = [b[0]-a[1] for a,b in zip(rows,rows[1:])]
+    if sum(g >= typical*.8 for g in gaps) < len(gaps)*.75:
+        return False
+    aligned = 0
+    for a,b in rows:
+        band = ink.crop((0,a,w,b))
+        cells = ink_runs(band.getprojection()[0], max(typical, w//40))
+        if len(cells) >= 2:
+            aligned += 1
+    return aligned >= len(rows)*.8
+
+
 def layout(image, cjk):
     from PIL import ImageOps
     preview = image.convert("L")
@@ -100,6 +120,8 @@ def layout(image, cjk):
         if (2 <= len(bounds) <= 30 and
                 all(b[3]-b[1] > max(h*.16, 4*(b[2]-b[0])) for b in bounds) and
                 min(b[3] for b in bounds)-max(b[1] for b in bounds) > h*.12):
+            if aligned_rows(ink):
+                return "horizontal_rows", []
             return "vertical", []
     # A centered page number may bridge an otherwise empty column gutter.
     lines = ink_runs(ink.getprojection()[1], max(1, h//250))
@@ -626,6 +648,65 @@ def read_grid(image, lang, data_dir):
             "split_digits":any(re.search(r"\d[ \t]+\d", line) for line in lines)}, False
 
 
+def row_cells(image):
+    """Require the same separated fields on every row before splitting a borderless table."""
+    from PIL import ImageOps
+    ink = ImageOps.invert(image.convert("L")).point(lambda n: 255 if n > 70 else 0)
+    w, h = ink.size
+    rows = ink_runs(ink.getprojection()[1], max(1, h//250))
+    if not 3 <= len(rows) <= 20:
+        return []
+    columns = ink_runs(ink.getprojection()[0], max(w//40, max(b-a for a,b in rows)))
+    if not 2 <= len(columns) <= 8 or len(rows)*len(columns) > 60:
+        return []
+    cells = []
+    for y,z in rows:
+        line = []
+        for x,u in columns:
+            if not ink.crop((x,y,u,z)).getbbox():
+                return []
+            pad = min(15, (z-y)//3)
+            line.append((max(0,x-pad),max(0,y-pad),min(w,u+pad),min(h,z+pad)))
+        cells.append(line)
+    return cells
+
+
+def check_row_units(image, text, data_dir):
+    """Verify inconsistent units against the individual cells, retaining the page reading."""
+    lines = text.splitlines()
+    if not 3 <= len(lines) <= 20:
+        return text, []
+    pattern = re.compile(r"[-+−]?\d+(?:[.,]\d+)?\s*([A-Za-z]{1,5}|%)$")
+    matches = [pattern.search(line) for line in lines]
+    if not all(matches) or len({m[1] for m in matches}) == 1:
+        return text, []
+    cells = row_cells(image)
+    if len(cells) != len(lines):
+        return text, []
+    from collections import Counter
+    unit, count = Counter(m[1] for m in matches).most_common(1)[0]
+    if count < 3 or count*3 < len(lines)*2:
+        return text, []
+    changes = []
+    for index, match in enumerate(matches):
+        if match[1] == unit:
+            continue
+        crop = image.crop(cells[index][-1])
+        result, scores = recognize(crop, "eng", 7, data_dir)
+        if not scores or min(scores) < 75:
+            smaller = crop.resize((crop.width//2, crop.height//2))
+            retry, second = recognize(smaller, "eng", 7, data_dir)
+            if numeric_context(retry) == numeric_context(result):
+                result, scores = retry, second
+        change = {"line":index+1, "initial":match.group(), "retry":result, "confirmed":False}
+        if (scores and min(scores) >= 75 and pattern.fullmatch(result)
+                and result.endswith(unit) and numeric_context(result) == numeric_context(match.group()[:-len(match[1])]+unit)):
+            lines[index] = lines[index][:match.start(1)] + unit
+            change["confirmed"] = True
+        changes.append(change)
+    return "\n".join(lines), changes
+
+
 def ocr_page(page, lang, dpi, psm, data_dir, auto):
     from PIL import Image
     pix = page.get_pixmap(dpi=dpi, alpha=False)
@@ -675,6 +756,11 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
                 refinements.extend({"region": index+1, **item} for item in changes)
             except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
                 refinements.append({"region": index+1, "error": type(exc).__name__})
+        if mode == "horizontal_rows" and "eng" in lang.split("+") and image.width*image.height <= 20_000_000:
+            try:
+                text, refinements = check_row_units(image, text, data_dir)
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+                refinements = [{"error": type(exc).__name__}]
         parts.append(text)
         scores.extend(confidence)
     retry = None
@@ -726,7 +812,7 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         if observed != expected:
             info["vertical_line_mismatch"] = {"visible": expected, "recognized": observed}
     info["review_required"] = bool(boxes or info["split_digits"]
-                                   or info["low_confidence_words"] or psm == 5 or angle is not None)
+                                   or info["low_confidence_words"] or psm == 5 or angle is not None or mode == "horizontal_rows")
     weak = any(meaningful(part) < 4 for part in (parts[:-1] if has_footer else parts))
     return "\n\n".join(parts), info, weak or not parts[-1].strip()
 
