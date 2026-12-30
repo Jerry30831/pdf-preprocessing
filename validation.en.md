@@ -93,3 +93,7 @@ Duplicate OCR lines already present in the text layer within the same image are 
 ## v26
 
 Scanned pages containing only a closed ruled table are read cell by cell. Three synthetic six-row, three-column tables in Japanese, Simplified Chinese and Traditional Chinese matched all labels and 36 value-unit pairs.
+
+## v27
+
+Ruled tables now retain text above and below the grid. Embedded table images can also be read by cell. Three synthetic tables with headings and notes and three embedded tables matched their labels, values and units across Japanese, Simplified Chinese and Traditional Chinese.

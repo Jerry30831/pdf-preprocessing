@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 25
+VERSION = 26
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -490,7 +490,7 @@ def deskew_text(image, cjk):
     return rotated, mode, boxes, angle
 
 
-def grid_cells(image):
+def grid_cells(image, *, margins=None):
     """Recognize a closed rectangular grid with continuous row and column lines."""
     from PIL import ImageOps
     ink = ImageOps.invert(image.convert("L")).point(lambda n: 1 if n > 90 else 0)
@@ -514,13 +514,21 @@ def grid_cells(image):
     outside = ink.copy()
     outside.paste(0, (bounds[0]-4, bounds[1]-4, bounds[2]+4, bounds[3]+4))
     if outside.getbbox():
-        return []
+        if margins is None:
+            return []
+        # Keep any text above and below a grid. Side notes need full-page review.
+        if outside.crop((0, bounds[1]-4, w, bounds[3]+4)).getbbox():
+            return []
+        for box in [(0,0,w,bounds[1]-4), (0,bounds[3]+4,w,h)]:
+            if box[3] > box[1] and outside.crop(box).getbbox():
+                margins.append(box)
     return [[(a[1]+2,c[1]+2,b[0]-2,d[0]-2) for a,b in zip(xs,xs[1:])]
             for c,d in zip(ys,ys[1:])]
 
 
 def read_grid(image, lang, data_dir):
-    cells = grid_cells(image)
+    margins = []
+    cells = grid_cells(image, margins=margins)
     if not cells:
         return None
     lines, scores, changes = [], [], []
@@ -574,11 +582,20 @@ def read_grid(image, lang, data_dir):
                     changes.append({"row":i+1, "column":col+1, "initial":values[i], "retry":alternate})
                     lines[i][col] = alternate
     lines = [" | ".join(row) for row in lines]
+    for box in margins:
+        text, confidence = recognize(image.crop(box), lang, 6, data_dir)
+        if not text or not confidence:
+            return None
+        scores.extend(confidence)
+        if box[1] == 0:
+            lines.insert(0, text)
+        else:
+            lines.append(text)
     if not scores or sum(scores)/len(scores) < 60:
         return None
     return "\n".join(lines), {"layout":"grid", "languages":lang, "psm":7,
             "mean_word_confidence":round(sum(scores)/len(scores),1), "columns":len(cells[0]),
-            "rows":len(cells), "low_confidence_words":sum(s < 50 for s in scores),
+            "rows":len(cells), "margin_blocks":len(margins), "low_confidence_words":sum(s < 50 for s in scores),
             "review_required":True, "refinements":changes,
             "split_digits":any(re.search(r"\d[ \t]+\d", line) for line in lines)}, False
 
@@ -976,9 +993,20 @@ def image_supplement(page, lang, dpi, data_dir, identifiers):
         image = Image.frombytes("RGB", (pix.width,pix.height),pix.samples)
         text, words = recognize(image, lang, 11, data_dir)
         confidence = round(sum(words)/len(words), 1) if words else None
+        grid = None
+        if image.width*image.height <= 20_000_000 and (confidence is None or confidence < 70):
+            try:
+                grid = read_grid(image, lang, data_dir)
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+                grid = None
+            if grid:
+                text, details, _ = grid
+                confidence = details["mean_word_confidence"]
         accepted = bool(confidence is not None and confidence >= 70 and meaningful(text) >= 4)
         regions.append({"bbox":list(rect),"words":len(words),"confidence":confidence,
                         "accepted":accepted})
+        if grid:
+            regions[-1]["grid"] = details
         if accepted:
             text, removed = unique_image_lines(page, rect, text)
             if removed:

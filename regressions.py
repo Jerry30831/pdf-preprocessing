@@ -61,6 +61,10 @@ def main():
         assert len(grid_cells(grid)) == 2
         draw.text((60,40), "Heading", fill="black")
         assert not grid_cells(grid)
+        margins = []
+        assert len(grid_cells(grid, margins=margins)) == 2 and len(margins) == 1
+        draw.text((10,150), "Side", fill="black")
+        assert not grid_cells(grid, margins=[])
         with fitz.open() as sample:
             columns = sample.new_page(width=600, height=700)
             for x in (30, 320):
