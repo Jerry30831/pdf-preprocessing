@@ -73,3 +73,7 @@ Detail crops include captions. Detached legends trigger full-page review. The me
 ## v21
 
 Smooth page backgrounds are excluded from OCR. Marginal images and ruled tables can be reviewed separately. Two-column text preserves short closing lines and normalizes spacing inside decimal percentages.
+
+## v22
+
+Synthetic two-column pages with centered page numbers matched the reference after whitespace removal in Japanese, Simplified Chinese and Traditional Chinese. Simplified Chinese two- and three-column pages with a heading and page number also matched. All 18 measurements matched including signs, decimal points and units. Crops now include nearby side legends. Individual images can be enlarged by index.

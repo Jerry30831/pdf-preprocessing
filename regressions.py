@@ -9,9 +9,9 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import layout, process_pdf, retry_ocr, native_reading_order, strip_reading
+from preprocess import paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
 from unittest.mock import patch
-from visual_inventory import features, content_images
+from visual_inventory import features, content_images, inventory, render_details
 from search import search
 
 
@@ -29,6 +29,9 @@ def main():
         region, = features(panel)["regions"]
         assert fitz.Rect(region).contains(panel.search_for("caption")[0])
         assert fitz.Rect(region).contains(fitz.Rect(100, 120, 310, 290))
+        panel.insert_text((350, 180), "Series A: 42 kPa")
+        region, = features(panel)["regions"]
+        assert fitz.Rect(region).contains(panel.search_for("42 kPa")[0])
         panel.insert_text((410, 430), "Legend: series A")
         assert features(panel)["review"] == "page"
         page = doc.new_page()
@@ -43,13 +46,40 @@ def main():
         assert boxes[0][3] == boxes[1][1] == boxes[2][1]
         assert boxes[1][2] == boxes[2][0]
         assert layout(image.crop((0, 0, boxes[1][2], image.height)), True)[0] == "page"
+        with fitz.open() as sample:
+            columns = sample.new_page(width=600, height=700)
+            for x in (30, 320):
+                for row in range(10):
+                    columns.insert_text((x, 100+row*40), "Example measurements 42 mm", fontsize=14)
+            columns.insert_text((292, 665), "42")
+            pix = columns.get_pixmap(dpi=144)
+            mode, boxes = layout(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), True)
+            assert mode == "footer_columns" and len(boxes) == 3
+            assert boxes[0][3] == boxes[1][3] == boxes[2][1]
+            assert boxes[2][0] == 0 and boxes[2][2] == pix.width
+            columns.insert_text((45, 45), "A heading across both columns with a long title and a measurement")
+            pix = columns.get_pixmap(dpi=144)
+            mode, boxes = layout(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), True)
+            assert mode == "heading_footer_columns" and len(boxes) == 4
+        with fitz.open() as sample:
+            page = sample.new_page(width=540, height=400)
+            values = ["-12.5 mm", "+3.6 kg", "25.75 %", "0.42 kPa"]
+            for i, value in enumerate(values):
+                page.insert_text((30, 80+i*45), "Reading")
+                page.insert_text((300, 80+i*45), value)
+            pix = page.get_pixmap(dpi=144)
+            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            boxes = [(0,0,540,800), (540,0,1080,800)]
+            parts = ["Reading\n"*3 + "Reading", "\n".join(values)]
+            assert paired_measurements(image, boxes, parts)
+            assert not paired_measurements(image, boxes, [parts[0], "A\nB\nC\nD"])
         pdf, md = Path(tmp)/"source.pdf", Path(tmp)/"result.md"
         doc.save(pdf)
         result = process_pdf(pdf, md, pages="3", no_ocr=True)
         assert result["methods"]["text"] == 1
         assert process_pdf(pdf, md, pages="3", no_ocr=True)["cache_hit"]
         assert "A heading" in md.read_text(encoding="utf-8")
-        text = "気温 4 2 度、長さ 12. 5 mm"
+        text = "気温 4 2 度、長さ 12. 5 mm 東京 の 気 温"
         md.write_text(text, encoding="utf-8")
         manifest = {"markdown_sha256": hashlib.sha256(md.read_bytes()).hexdigest(),
                     "source_pages": 1, "unresolved_pages": [],
@@ -61,6 +91,8 @@ def main():
         assert search(md, ["12.5"], None, 8)["hits"][0]["possible_split_digits"]
         assert not search(md, ["125"], None, 8)["hits"]
         assert not search(md, ["43"], None, 8)["hits"]
+        assert search(md, ["東京の気温"], None, 8)["hits"]
+        assert not search(md, ["東京の気温度"], None, 8)["hits"]
         for candidate in ("温度 43 度", "温度 42 元", "温度 -42 度"):
             with patch("preprocess.recognize", return_value=(candidate, [95])):
                 text, _, meta = retry_ocr(image, "温度 42 度", [70], "chi_sim_vert", 5, None, .75)
@@ -118,6 +150,10 @@ def main():
             page.insert_image(page.rect, stream=buf.getvalue())
             page.insert_text((60, 120), "Native text on a smooth background")
             assert not content_images(page)
+            page.insert_image((80,150,170,230), stream=buf.getvalue(), keep_proportion=False)
+            report = inventory(doc, [1], Path(tmp)/"images", "fixture", True)
+            detail, = render_details(doc, Path(report["inventory"]), [1], 144, 1)
+            assert detail["review"] == "image" and detail["images"][0]["bbox"] == [80,150,170,230]
             ImageDraw.Draw(bg).line((10, 100, 320, 100), fill="black")
             buf = BytesIO()
             bg.save(buf, format="PNG")

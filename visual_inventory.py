@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = 6
+VERSION = 7
 
 
 def digest(path):
@@ -148,6 +148,11 @@ def panel_regions(page, images, paths, lines):
         for line in lines:
             if clip.intersects(line) and line.width < box.width*1.25:
                 clip |= line
+        # A legend may sit beside a filled chart without a connecting stroke.
+        for label in lines:
+            if (label.width < bounds.width*.35 and label.y0 < box.y1 and label.y1 > box.y0
+                    and (0 <= label.x0-box.x1 <= 72 or 0 <= box.x0-label.x1 <= 72)):
+                clip |= label + (-6,-6,6,6)
         # Never cut a caption or a table row in half.
         for line in lines:
             if clip.intersects(line) and not clip.contains(line):
@@ -386,7 +391,7 @@ def summary(report,manifest):
             "overview_error":report["overview_error"]}
 
 
-def render_details(doc, manifest, pages, dpi):
+def render_details(doc, manifest, pages, dpi, image_index=None):
     import fitz
     import tempfile
     report = json.loads(manifest.read_text(encoding="utf-8"))
@@ -409,7 +414,15 @@ def render_details(doc, manifest, pages, dpi):
         if n in pages:
             page = doc[n-1]
             clips = entry["regions"] or [list(page.rect)]
-            details.append({"page": n, "dpi": dpi, "review": "regions" if entry["regions"] else "page",
+            review = "regions" if entry["regions"] else "page"
+            if image_index is not None:
+                images = [fitz.Rect(item["bbox"]) & page.rect for item in content_images(page)]
+                images = [rect for rect in images if not rect.is_empty]
+                if not 1 <= image_index <= len(images):
+                    raise ValueError(f"Page {n} has {len(images)} content images")
+                clips = [images[image_index-1]]
+                review = "image"
+            details.append({"page": n, "dpi": dpi, "review": review,
                             "images": [render(page, fitz.Rect(box)) for box in clips]})
     return details
 
@@ -422,8 +435,11 @@ def main():
     p.add_argument("--pages")
     p.add_argument("--refresh",action="store_true")
     p.add_argument("--detail-pages", help="Render selected regions or full fallback pages")
+    p.add_argument("--detail-image", type=int, help="One-based image number on a single --detail-pages page")
     p.add_argument("--detail-dpi", type=int, default=144)
     a=p.parse_args()
+    if a.detail_image is not None and not a.detail_pages:
+        p.error("--detail-image requires --detail-pages")
     if not 72 <= a.detail_dpi <= 300:
         p.error("Detail DPI must be 72–300")
     with fitz.open(a.pdf) as doc:
@@ -431,8 +447,14 @@ def main():
             p.error("Password-protected PDF: obtain authorized unlocked copy")
         result = inventory(doc, select_pages(a.pages,len(doc)), a.outdir, digest(a.pdf), a.refresh)
         if a.detail_pages:
-            result["details"] = render_details(doc, Path(result["inventory"]),
-                                                select_pages(a.detail_pages, len(doc)), a.detail_dpi)
+            pages = select_pages(a.detail_pages, len(doc))
+            if a.detail_image is not None and len(pages) != 1:
+                p.error("--detail-image requires exactly one detail page")
+            try:
+                result["details"] = render_details(doc, Path(result["inventory"]), pages,
+                                                    a.detail_dpi, a.detail_image)
+            except ValueError as exc:
+                p.error(str(exc))
         print(json.dumps(result, ensure_ascii=False))
 
 

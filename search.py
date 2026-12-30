@@ -22,9 +22,11 @@ def search(path, terms, pages, limit):
     text = path.read_text(encoding="utf-8")
     literals = [re.escape(normalize(term)) for term in terms]
     pattern = re.compile("|".join(literals))
-    variants = []
+    variants, cjk = [], []
     for term in terms:
         value = normalize(term)
+        if 2 <= len(value) <= 60 and re.fullmatch(r"[\u3040-\u30ff\u3400-\u9fff]+", value):
+            cjk.append(r"[ \t]*".join(map(re.escape, value)))
         if re.fullmatch(r"\d+(?:[.,]\d+)?", value) and 1 < len(value) <= 20:
             # Require actual spacing and avoid matching fragments of larger decimals.
             gaps = [re.escape(c) for c in value]
@@ -32,7 +34,8 @@ def search(path, terms, pages, limit):
                 pieces = [r"[ \t]+" if j == i else r"[ \t]*" for j in range(1, len(gaps))]
                 body = gaps[0] + "".join(gap + char for gap, char in zip(pieces, gaps[1:]))
                 variants.append(r"(?<!\d)(?<!\d[.,])" + body + r"(?!\d|[.,]\d)")
-    spaced = re.compile("|".join(literals + variants)) if variants else pattern
+    ocr_pattern = re.compile("|".join(literals + cjk)) if cjk else pattern
+    spaced = re.compile("|".join(literals + cjk + variants)) if variants else ocr_pattern
     hits = []
     for record in manifest["pages"]:
         numbers = record.get("cloud_pages", [record["page"]])
@@ -41,7 +44,9 @@ def search(path, terms, pages, limit):
         start, end = record["span"]
         section = normalize(text[start:end])
         next_start = 0
-        active = spaced if record.get("ocr", {}).get("split_digits") else pattern
+        active = ocr_pattern if record.get("ocr") else pattern
+        if record.get("ocr", {}).get("split_digits"):
+            active = spaced
         for match in active.finditer(section):
             if match.start() < next_start:
                 continue

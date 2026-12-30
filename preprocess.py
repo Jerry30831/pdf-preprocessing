@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 20
+VERSION = 21
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -101,9 +101,19 @@ def layout(image, cjk):
                 all(b[3]-b[1] > max(h*.16, 4*(b[2]-b[0])) for b in bounds) and
                 min(b[3] for b in bounds)-max(b[1] for b in bounds) > h*.12):
             return "vertical", []
-    # A single short heading may span the gutters. Split only across a
-    # clear horizontal gap and retain the entire heading once.
+    # A centered page number may bridge an otherwise empty column gutter.
     lines = ink_runs(ink.getprojection()[1], max(1, h//250))
+    body_end, footer_split = h, height
+    if len(lines) >= 5:
+        start, end = lines[-1]
+        footer = ink.crop((0, start, w, end)).getbbox()
+        if (footer and start >= h*.86 and end-start < h*.045
+                and start-lines[-2][1] >= h*.035 and footer[2]-footer[0] < w*.14
+                and abs(footer[0]+footer[2]-w) < w*.16):
+            body_end = start
+            footer_split = round((lines[-2][1]+start)*height/(2*h))
+    # A single short heading may span the gutters.
+    body_start, heading_split = 0, 0
     if len(lines) >= 4:
         top, bottom = lines[0]
         following = lines[1][0]
@@ -112,19 +122,24 @@ def layout(image, cjk):
             head = heading.getbbox()
             head_runs = ink_runs(heading.getprojection()[0], round(w*.027))
             if head and head[2]-head[0] > w*.5 and len(head_runs) == 1:
-                body = ink.crop((0, following, w, h))
-                columns = column_spans(body, w, h)
-                if columns and all(head[0] < a[1] and head[2] > b[0]
-                                   for a,b in zip(columns, columns[1:])):
-                    split = round((bottom+following)*height/(2*h))
-                    cuts = column_cuts(columns, width, w)
-                    return "heading_columns", [(0, 0, width, split)] + [
-                        (a, split, b, height) for a,b in zip(cuts, cuts[1:])]
-    spans = column_spans(ink, w, h)
+                body_start = following
+                heading_split = round((bottom+following)*height/(2*h))
+    spans = column_spans(ink.crop((0, body_start, w, body_end)), w, h)
     if not spans:
         return "page", []
+    if heading_split and not all(head[0] < a[1] and head[2] > b[0]
+                                 for a,b in zip(spans, spans[1:])):
+        return "page", []
     cuts = column_cuts(spans, width, w)
-    return "columns", [(a, 0, b, height) for a,b in zip(cuts, cuts[1:])]
+    boxes = [(a, heading_split, b, footer_split) for a,b in zip(cuts, cuts[1:])]
+    mode = "columns"
+    if heading_split:
+        boxes.insert(0, (0, 0, width, heading_split))
+        mode = "heading_columns"
+    if footer_split < height:
+        boxes.append((0, footer_split, width, height))
+        mode = "heading_footer_columns" if heading_split else "footer_columns"
+    return mode, boxes
 
 
 def column_cuts(spans, width, w):
@@ -383,6 +398,26 @@ def retry_ocr(image, text, scores, lang, psm, data_dir, scale):
     return text, scores, metadata
 
 
+def paired_measurements(image, boxes, parts):
+    """Only join two columns when isolated values align with their labels."""
+    from PIL import ImageOps
+    left, right = [part.splitlines() for part in parts]
+    if len(left) != len(right) or len(left) < 3:
+        return False
+    if not all(re.fullmatch(r"[-+−]?\d+(?:[.,]\d+)?\s*(?:[%°℃]|[a-zA-Z]{1,5})", value.strip())
+               for value in right):
+        return False
+    if not all(meaningful(label) >= 3 and not re.search(r"\d", label) for label in left):
+        return False
+    spans = []
+    for box in boxes:
+        ink = ImageOps.invert(image.crop(box).convert("L")).point(lambda x: 255 if x > 70 else 0)
+        spans.append(ink_runs(ink.getprojection()[1], max(1, image.width//125)))
+    if any(len(rows) != len(left) for rows in spans):
+        return False
+    return all(min(b,d) > max(a,c) for (a,b),(c,d) in zip(*spans))
+
+
 def ocr_page(page, lang, dpi, psm, data_dir, auto):
     from PIL import Image
     pix = page.get_pixmap(dpi=dpi, alpha=False)
@@ -398,7 +433,9 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
     column_retries = []
     refinements = []
     for index, box in enumerate(boxes or [None]):
-        region_psm = 7 if mode == "heading_columns" and index == 0 else psm
+        single_line = (mode.startswith("heading_") and index == 0 or
+                       "footer" in mode and index == len(boxes)-1)
+        region_psm = 7 if single_line else psm
         crop = image.crop(box) if box else image
         text, confidence = recognize(crop, lang, region_psm, data_dir)
         if (boxes and region_psm == 6 and ({"chi_sim", "chi_tra"} & set(lang.split("+")))
@@ -426,8 +463,18 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
             parts[0], refinements = refine_vertical(image, parts[0], lang, data_dir)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             refinements = [{"error": type(exc).__name__}]
+    has_footer = "footer" in mode
+    has_heading = mode.startswith("heading_")
+    body = parts[int(has_heading):len(parts)-int(has_footer)]
+    column_count = len(body)
+    if len(body) == 2 and paired_measurements(image, boxes[int(has_heading):][:2], body):
+        left, right = [part.splitlines() for part in body]
+        parts[int(has_heading):len(parts)-int(has_footer)] = [
+            "\n".join(a + "  " + b for a,b in zip(left, right))]
+        column_count = 1
+        mode = "measurement_rows"
     mean = round(sum(scores)/len(scores), 1) if scores else None
-    info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": len(parts) - int(mode == "heading_columns"),
+    info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": column_count,
             "low_confidence_words": sum(score < 50 for score in scores)}
     if refinements:
         info["refinements"] = refinements
@@ -447,7 +494,8 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
             info["vertical_line_mismatch"] = {"visible": expected, "recognized": observed}
     info["review_required"] = bool(boxes or info["split_digits"]
                                    or info["low_confidence_words"] or psm == 5)
-    return "\n\n".join(parts), info, any(meaningful(part) < 4 for part in parts)
+    weak = any(meaningful(part) < 4 for part in (parts[:-1] if has_footer else parts))
+    return "\n\n".join(parts), info, weak or not parts[-1].strip()
 
 
 def request(url: str, method: str = "GET", data: bytes | None = None, headers: dict | None = None) -> bytes:
