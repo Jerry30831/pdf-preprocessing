@@ -109,3 +109,7 @@ Low-confidence Simplified Chinese cells are checked at a smaller scale. Three sy
 ## v30
 
 The layout detector distinguishes horizontal borderless tables from vertical text. Inconsistent units are checked against individual cells. All 12 synthetic tables in Japanese, Simplified Chinese and Traditional Chinese matched the reference labels, values, units and reading order.
+
+## v31
+
+Skewed ruled tables are straightened and merged cell spans are recorded in the OCR manifest under merged_cells. Three-column and two-row spans were checked in Japanese, Simplified Chinese and Traditional Chinese. All rows and columns were recovered in six synthetic tables tilted by ±2.5 degrees.

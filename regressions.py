@@ -74,6 +74,13 @@ def main():
         for y in (80,200,320):
             draw.line((50,y,550,y),fill="black",width=2)
         assert len(grid_cells(grid)) == 2
+        for line, key in [((300,82,300,199), "colspan"), ((52,200,299,200), "rowspan")]:
+            sample = grid.copy()
+            ImageDraw.Draw(sample).line(line, fill="white", width=3)
+            merged = []
+            cells = grid_cells(sample, merged=merged)
+            assert merged == [{"row":1, "column":1, key:2}]
+            assert cells[0][1] is None if key == "colspan" else cells[1][0] is None
         draw.text((60,40), "Heading", fill="black")
         assert not grid_cells(grid)
         margins = []

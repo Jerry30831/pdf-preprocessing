@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 29
+VERSION = 30
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -508,11 +508,13 @@ def deskew_text(image, cjk):
     rotated = image.rotate(angle, expand=True, fillcolor="white", resample=Image.Resampling.BICUBIC)
     mode, boxes = layout(rotated, cjk)
     if not boxes:
-        return None
+        if not grid_cells(rotated, margins=[]):
+            return None
+        mode = "grid"
     return rotated, mode, boxes, angle
 
 
-def grid_cells(image, *, margins=None):
+def grid_cells(image, *, margins=None, merged=None):
     """Recognize a closed rectangular grid with continuous row and column lines."""
     from PIL import ImageOps
     ink = ImageOps.invert(image.convert("L")).point(lambda n: 1 if n > 90 else 0)
@@ -521,6 +523,17 @@ def grid_cells(image, *, margins=None):
     horizontal = [sum(data[i:i+w]) >= w*.55 for i in range(0, len(data), w)]
     vertical = [sum(data[i::w]) >= h*.4 for i in range(w)]
     xs, ys = ink_runs(vertical, 2), ink_runs(horizontal, 2)
+    # A divider may only appear across a subset of the table.
+    if len(xs) >= 2 and len(ys) >= 2:
+        left, right = xs[0][0], xs[-1][1]
+        top, bottom = ys[0][0], ys[-1][1]
+        inner = ink.crop((left, top, right, bottom))
+        data_inner = inner.tobytes()
+        cols = [sum(data_inner[i::inner.width]) >= inner.height*.45 for i in range(inner.width)]
+        rows = [sum(data_inner[i:i+inner.width]) >= inner.width*.45
+                for i in range(0,len(data_inner),inner.width)]
+        xs = [(a+left,b+left) for a,b in ink_runs(cols,2)]
+        ys = [(a+top,b+top) for a,b in ink_runs(rows,2)]
     if not (3 <= len(xs) <= 9 and 3 <= len(ys) <= 21):
         return []
     if (len(xs)-1)*(len(ys)-1) > 60 or any(b-a > 15 for a,b in xs+ys):
@@ -544,13 +557,49 @@ def grid_cells(image, *, margins=None):
         for box in [(0,0,w,bounds[1]-4), (0,bounds[3]+4,w,h)]:
             if box[3] > box[1] and outside.crop(box).getbbox():
                 margins.append(box)
-    return [[(a[1]+2,c[1]+2,b[0]-2,d[0]-2) for a,b in zip(xs,xs[1:])]
-            for c,d in zip(ys,ys[1:])]
+    cells = [[(a[1]+2,c[1]+2,b[0]-2,d[0]-2) for a,b in zip(xs,xs[1:])]
+             for c,d in zip(ys,ys[1:])]
+    if merged is not None:
+        merge_grid_cells(ink, cells, xs, ys, merged)
+    return cells
 
 
-def read_grid(image, lang, data_dir):
-    margins = []
-    cells = grid_cells(image, margins=margins)
+def merge_grid_cells(ink, cells, xs, ys, merged):
+    """Combine adjacent cells only when the dividing stroke is absent."""
+    def missing(box):
+        return not ink.crop(box).getbbox()
+
+    for i, row in enumerate(cells):
+        start = 0
+        for j in range(1, len(row)+1):
+            if j < len(row) and missing((xs[j][0]-1, row[j][1], xs[j][1]+1, row[j][3])):
+                continue
+            if j-start > 1:
+                a,b,_,d = row[start]
+                row[start] = (a,b,row[j-1][2],d)
+                for k in range(start+1,j):
+                    row[k] = None
+                merged.append({"row":i+1, "column":start+1, "colspan":j-start})
+            start = j
+    for j in range(len(cells[0])):
+        start = 0
+        for i in range(1, len(cells)+1):
+            if i < len(cells) and cells[i][j] and cells[i-1][j]:
+                a,_,c,_ = cells[i][j]
+                if c == cells[i-1][j][2] and missing((a,ys[i][0]-1,c,ys[i][1]+1)):
+                    continue
+            if i-start > 1:
+                a,b,c,_ = cells[start][j]
+                cells[start][j] = (a,b,c,cells[i-1][j][3])
+                for k in range(start+1,i):
+                    cells[k][j] = None
+                merged.append({"row":start+1, "column":j+1, "rowspan":i-start})
+            start = i
+
+
+def read_grid(image, lang, data_dir, *, deskewed=False):
+    margins, merged = [], []
+    cells = grid_cells(image, margins=margins, merged=merged)
     if not cells:
         return None
     from PIL import ImageOps
@@ -558,11 +607,17 @@ def read_grid(image, lang, data_dir):
     for row in cells:
         values = []
         for box in row:
+            if box is None:
+                values.append("")
+                continue
             crop = image.crop(box)
             if crop.convert("L").getextrema()[0] >= 180:
                 values.append("")
                 continue
             ink = ImageOps.invert(crop.convert("L")).point(lambda n: 255 if n > 90 else 0)
+            if deskewed and ink.getbbox():
+                crop = ImageOps.expand(crop.crop(ink.getbbox()), border=16, fill="white")
+                ink = ImageOps.invert(crop.convert("L")).point(lambda n: 255 if n > 90 else 0)
             runs = ink_runs(ink.getprojection()[1], max(1,crop.height//35))
             multiline = len(runs) > 1
             if multiline:
@@ -590,13 +645,15 @@ def read_grid(image, lang, data_dir):
             if not text or not confidence:
                 return None
             if "eng" in lang.split("+") and re.fullmatch(r"[-+−]?\d+(?:[.,]\d+)?\s*[a-zA-Z%]+", text):
-                alternate, second = recognize(crop, "eng", 7, data_dir)
+                sample = crop.resize((crop.width//2,crop.height//2)) if deskewed else crop
+                alternate, second = recognize(sample, "eng", 7, data_dir)
                 if second and min(second) >= 70 and numeric_context(text.lower()) == numeric_context(alternate.lower()):
                     text, confidence = alternate, second
             elif (not multiline and lang.startswith("chi_sim")
                   and (re.search(r"[\u3400-\u9fff]", text) or min(confidence) < 65)):
-                alternate, second = recognize(crop.resize((crop.width//2,crop.height//2)), 'chi_sim', 7, data_dir)
-                if (second and min(second) >= 85 and sum(second)/len(second) >= sum(confidence)/len(confidence)+3
+                sample = image.crop(box) if deskewed else crop
+                alternate, second = recognize(sample.resize((sample.width//2,sample.height//2)), 'chi_sim', 7, data_dir)
+                if (second and min(second) >= 85 and (deskewed or sum(second)/len(second) >= sum(confidence)/len(confidence)+3)
                         and numeric_context(text) == numeric_context(alternate)
                         and (meaningful(text) == meaningful(alternate)
                              or (min(confidence) < 65 and re.fullmatch(r"[㐀-鿿]{2,}\d+", alternate)))):
@@ -608,12 +665,21 @@ def read_grid(image, lang, data_dir):
         for col, values in enumerate(zip(*lines)):
             units = [re.fullmatch(r"[-+−]?\d+(?:[.,]\d+)?\s*([a-zA-Z%]+)", value) for value in values]
             expected = [m[1] for m in units if m]
-            if len(expected) < 3 or len(set(u.lower() for u in expected)) != 1:
+            from collections import Counter
+            if not expected:
+                continue
+            unit, count = Counter(expected).most_common(1)[0]
+            if count < 3 or count*3 < len(expected)*2:
                 continue
             for i, match in enumerate(units):
-                if not values[i] or (match and match[1] == expected[0]):
+                if not values[i] or (match and match[1] == unit):
                     continue
                 crop = image.crop(cells[i][col])
+                if deskewed:
+                    bounds = ImageOps.invert(crop.convert("L")).point(lambda n: 255 if n > 90 else 0).getbbox()
+                    if bounds:
+                        crop = ImageOps.expand(crop.crop(bounds), border=16, fill="white")
+                    crop = crop.resize((crop.width//2, crop.height//2))
                 alternate, confidence = recognize(crop, "eng", 7, data_dir)
                 if not confidence or min(confidence) < 75:
                     tight = ImageOps.invert(crop.convert("L")).point(lambda n: 255 if n > 80 else 0).getbbox()
@@ -623,10 +689,15 @@ def read_grid(image, lang, data_dir):
                     check, confidence = recognize(small.resize((small.width//2,small.height//2)), "eng", 7, data_dir)
                     if numeric_context(check) != numeric_context(alternate):
                         continue
-                if match and numeric_context(values[i].lower()) != numeric_context(alternate.lower()):
+                if deskewed and match and match[1].lower() == unit.lower() and alternate.lower().endswith(unit.lower()):
+                    raw = image.crop(cells[i][col])
+                    alternate, confidence = recognize(raw, "eng", 7, data_dir)
+                    if not confidence or min(confidence) < 75:
+                        alternate, confidence = recognize(raw.resize((raw.width//2,raw.height//2)), "eng", 7, data_dir)
+                if match and numeric_context(values[i][:-len(match[1])] + unit) != numeric_context(alternate):
                     continue
                 if (confidence and min(confidence) >= 75 and re.fullmatch(
-                        r"[-+−]?\d+(?:[.,]\d+)?\s*" + re.escape(expected[0]), alternate)):
+                        r"[-+−]?\d+(?:[.,]\d+)?\s*" + re.escape(unit), alternate)):
                     changes.append({"row":i+1, "column":col+1, "initial":values[i], "retry":alternate})
                     lines[i][col] = alternate
     lines = [" | ".join(row) for row in lines]
@@ -643,7 +714,7 @@ def read_grid(image, lang, data_dir):
         return None
     return "\n".join(lines), {"layout":"grid", "languages":lang, "psm":7,
             "mean_word_confidence":round(sum(scores)/len(scores),1), "columns":len(cells[0]),
-            "rows":len(cells), "margin_blocks":len(margins), "low_confidence_words":sum(s < 50 for s in scores),
+            "rows":len(cells), "merged_cells":merged, "margin_blocks":len(margins), "low_confidence_words":sum(s < 50 for s in scores),
             "review_required":True, "refinements":changes,
             "split_digits":any(re.search(r"\d[ \t]+\d", line) for line in lines)}, False
 
@@ -725,6 +796,15 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         adjusted = deskew_text(image, cjk)
         if adjusted:
             image, mode, boxes, angle = adjusted
+            if mode == "grid":
+                try:
+                    grid = read_grid(image, lang, data_dir, deskewed=True)
+                except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+                    grid = None
+                if grid:
+                    grid[1]["deskew"] = angle
+                    return grid
+                mode = "page"
     if mode == "vertical" or psm == 5:
         psm = 5
         lang, data_dir = vertical_languages(lang, data_dir)
