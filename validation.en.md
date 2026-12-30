@@ -85,3 +85,7 @@ Skew correction is used only when it improves line alignment and recovers column
 ## v24
 
 After deskewing, the measurement column and individual row are checked separately. Corrections require agreement and preserve signs and units. All 12 synthetic two-column scans across three languages and four angles (+/-3.5, -3.75 and 4.25 degrees) matched after whitespace removal.
+
+## v25
+
+Duplicate OCR lines already present in the text layer within the same image are excluded. Synthetic tests covered full overlap, partial overlap and repeated text outside the image.

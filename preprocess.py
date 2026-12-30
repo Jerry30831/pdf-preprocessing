@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 23
+VERSION = 24
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -846,6 +846,25 @@ def screenshot_labels(image, data_dir, identifiers):
     return labels
 
 
+def unique_image_lines(page, rect, text):
+    """Remove only exact repeats already present within this image's bounds."""
+    from collections import Counter
+    import unicodedata
+    def key(line):
+        return "".join(unicodedata.normalize("NFKC", line).split())
+    existing = Counter(key(line) for line in page.get_text("text", clip=rect).splitlines() if line.strip())
+    kept = []
+    removed = 0
+    for line in text.splitlines():
+        value = key(line)
+        if value and existing[value]:
+            existing[value] -= 1
+            removed += 1
+        else:
+            kept.append(line)
+    return "\n".join(kept).strip(), removed
+
+
 def image_supplement(page, lang, dpi, data_dir, identifiers):
     import fitz
     from PIL import Image
@@ -862,7 +881,11 @@ def image_supplement(page, lang, dpi, data_dir, identifiers):
         regions.append({"bbox":list(rect),"words":len(words),"confidence":confidence,
                         "accepted":accepted})
         if accepted:
-            parts.append(text)
+            text, removed = unique_image_lines(page, rect, text)
+            if removed:
+                regions[-1]["duplicate_lines"] = removed
+            if text:
+                parts.append(text)
         elif "eng" in lang.split("+"):
             labels = screenshot_labels(image, data_dir, identifiers)
             if labels:
@@ -973,8 +996,14 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
                         content = ocr
                         if mixed and count < a.min_chars:
                             info["weak_native_layer"] = True
-                        if mixed and native not in ocr:
-                            content = native + "\n\n[Full-page OCR; possible overlap]\n" + ocr
+                        if mixed:
+                            native_compact = "".join(native.split())
+                            ocr_compact = "".join(ocr.split())
+                            if native_compact == ocr_compact:
+                                content = native
+                                info["duplicate_text"] = True
+                            elif native_compact not in ocr_compact:
+                                content = native + "\n\n[Full-page OCR; possible overlap]\n" + ocr
                         records[n] = {"method": "ocr", "text": content, "ocr": info,
                                       "note": "OCR; verify important details against original."}
                         if any(item.get("confirmed") is False for item in info.get("refinements", [])):

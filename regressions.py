@@ -9,7 +9,7 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import deskew_text, paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
+from preprocess import unique_image_lines, deskew_text, paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
 from unittest.mock import patch
 from visual_inventory import features, content_images, inventory, render_details
 from search import search
@@ -19,6 +19,11 @@ def main():
     with TemporaryDirectory() as tmp, fitz.open() as doc:
         page = doc.new_page()
         page.insert_text((30, 40), "Test chart")
+        page.insert_text((100, 450), "Pressure: 42 kPa", render_mode=3)
+        page.insert_text((100, 650), "Mass: 3.6 kg")
+        result, count = unique_image_lines(page, fitz.Rect(80,400,380,480),
+                                           "Pressure: 42kPa\nMass: 3.6 kg")
+        assert result == "Mass: 3.6 kg" and count == 1
         page.draw_rect((50, 150, 250, 300))
         page.insert_text((355, 215), "Legend: series A")
         assert features(page)["review"] == "page"
