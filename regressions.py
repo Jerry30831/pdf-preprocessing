@@ -9,7 +9,7 @@ import fitz
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill/pdf-preprocessing/scripts"))
-from preprocess import paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
+from preprocess import deskew_text, paired_measurements, layout, process_pdf, retry_ocr, native_reading_order, strip_reading
 from unittest.mock import patch
 from visual_inventory import features, content_images, inventory, render_details
 from search import search
@@ -55,6 +55,11 @@ def main():
             pix = columns.get_pixmap(dpi=144)
             mode, boxes = layout(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), True)
             assert mode == "footer_columns" and len(boxes) == 3
+            scan = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            assert deskew_text(scan, True) is None
+            corrected = deskew_text(scan.rotate(3.5, fillcolor="white"), True)
+            assert corrected and corrected[1] == "footer_columns" and corrected[3] == -3.5
+            assert deskew_text(scan.rotate(-3.5, fillcolor="white"), True)[3] == 3.5
             assert boxes[0][3] == boxes[1][3] == boxes[2][1]
             assert boxes[2][0] == 0 and boxes[2][2] == pix.width
             columns.insert_text((45, 45), "A heading across both columns with a long title and a measurement")

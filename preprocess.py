@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 21
+VERSION = 22
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -139,6 +139,10 @@ def layout(image, cjk):
     if footer_split < height:
         boxes.append((0, footer_split, width, height))
         mode = "heading_footer_columns" if heading_split else "footer_columns"
+    if len(spans) == 2 and spans[1][1]-spans[1][0] < w*.12:
+        if heading_split or footer_split < height:
+            return "page", []
+        mode = "possible_measurements"
     return mode, boxes
 
 
@@ -159,7 +163,9 @@ def column_spans(ink, w, h):
         return []
     for a, b in spans:
         bounds = ink.crop((a, 0, b, ink.height)).getbbox()
-        if b-a < w*.12 or bounds[3]-bounds[1] < h*.12:
+        narrow_values = (len(spans) == 2 and a == spans[1][0] and b-a >= w*.04
+                         and spans[0][1]-spans[0][0] >= w*.12)
+        if (b-a < w*.12 and not narrow_values) or bounds[3]-bounds[1] < h*.12:
             return []
     # A punctuation gap repeated at the same position can resemble a gutter.
     # Require more than one typical line height of clear space between columns.
@@ -418,12 +424,42 @@ def paired_measurements(image, boxes, parts):
     return all(min(b,d) > max(a,c) for (a,b),(c,d) in zip(*spans))
 
 
+def deskew_text(image, cjk):
+    """Recover skewed text only when rotation strongly aligns text rows."""
+    from PIL import Image
+    preview = image.convert("L")
+    preview.thumbnail((480, 480))
+    ink = preview.point(lambda v: 1 if v < 170 else 0)
+    def alignment(angle):
+        rotated = ink.rotate(angle, expand=True)
+        data = rotated.tobytes()
+        w = rotated.width
+        return sum(sum(data[i:i+w])**2 for i in range(0, len(data), w))
+    baseline = alignment(0)
+    if not baseline:
+        return None
+    angle = max((i / 2 for i in range(-10, 11)), key=alignment)
+    if abs(angle) < 1 or alignment(angle) < baseline * 1.35:
+        return None
+    rotated = image.rotate(angle, expand=True, fillcolor="white", resample=Image.Resampling.BICUBIC)
+    mode, boxes = layout(rotated, cjk)
+    if not boxes:
+        return None
+    return rotated, mode, boxes, angle
+
+
 def ocr_page(page, lang, dpi, psm, data_dir, auto):
     from PIL import Image
     pix = page.get_pixmap(dpi=dpi, alpha=False)
     image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     image.info["dpi"] = (dpi, dpi)
-    mode, boxes = layout(image, bool(set(lang.split("+")) & CJK)) if auto else ("manual", [])
+    cjk = bool(set(lang.split("+")) & CJK)
+    mode, boxes = layout(image, cjk) if auto else ("manual", [])
+    angle = None
+    if mode == "page" and psm == 6 and image.width * image.height <= 20_000_000:
+        adjusted = deskew_text(image, cjk)
+        if adjusted:
+            image, mode, boxes, angle = adjusted
     if mode == "vertical" or psm == 5:
         psm = 5
         lang, data_dir = vertical_languages(lang, data_dir)
@@ -467,7 +503,12 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
     has_heading = mode.startswith("heading_")
     body = parts[int(has_heading):len(parts)-int(has_footer)]
     column_count = len(body)
-    if len(body) == 2 and paired_measurements(image, boxes[int(has_heading):][:2], body):
+    paired = len(body) == 2 and paired_measurements(image, boxes[int(has_heading):][:2], body)
+    if mode == "possible_measurements" and not paired:
+        text, scores = recognize(image, lang, psm, data_dir)
+        parts, boxes, mode, column_count = [text], [], "page", 1
+        column_retries, refinements = [], []
+    if paired:
         left, right = [part.splitlines() for part in body]
         parts[int(has_heading):len(parts)-int(has_footer)] = [
             "\n".join(a + "  " + b for a,b in zip(left, right))]
@@ -476,6 +517,8 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
     mean = round(sum(scores)/len(scores), 1) if scores else None
     info = {"layout": mode, "languages": lang, "psm": psm, "mean_word_confidence": mean, "columns": column_count,
             "low_confidence_words": sum(score < 50 for score in scores)}
+    if angle is not None:
+        info["deskew"] = angle
     if refinements:
         info["refinements"] = refinements
     if column_retries:
@@ -493,7 +536,7 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         if observed != expected:
             info["vertical_line_mismatch"] = {"visible": expected, "recognized": observed}
     info["review_required"] = bool(boxes or info["split_digits"]
-                                   or info["low_confidence_words"] or psm == 5)
+                                   or info["low_confidence_words"] or psm == 5 or angle is not None)
     weak = any(meaningful(part) < 4 for part in (parts[:-1] if has_footer else parts))
     return "\n\n".join(parts), info, weak or not parts[-1].strip()
 
