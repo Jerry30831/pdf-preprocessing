@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 22
+VERSION = 23
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -424,6 +424,48 @@ def paired_measurements(image, boxes, parts):
     return all(min(b,d) > max(a,c) for (a,b),(c,d) in zip(*spans))
 
 
+def check_column_values(image, text, data_dir):
+    """Independently verify aligned measurements after deskewing."""
+    from PIL import ImageOps
+    lines = text.splitlines()
+    if not 3 <= len(lines) <= 50:
+        return text, []
+    suffix = re.compile(r"[-+−]?\d+(?:\.\d+)?\s*(?:[A-Za-z]{1,5}|%)$")
+    matches = [suffix.search(line) for line in lines]
+    if not all(matches):
+        return text, []
+    ink = ImageOps.invert(image.convert("L")).point(lambda n: 255 if n > 70 else 0)
+    runs = ink_runs(ink.getprojection()[0], max(1, image.width//125))
+    if len(runs) < 2:
+        return text, []
+    left, right = max(zip(runs, runs[1:]), key=lambda pair: pair[1][0]-pair[0][1])
+    if right[0]-left[1] < image.width*.05:
+        return text, []
+    crop = image.crop((left[1], 0, image.width, image.height))
+    other, scores = recognize(crop, "eng", 6, data_dir)
+    values = other.splitlines()
+    if len(values) != len(lines) or not scores or sum(scores)/len(scores) < 75:
+        return text, []
+    rows = ink_runs(ink.getprojection()[1], max(1, image.width//125))
+    if len(rows) != len(lines):
+        return text, []
+    changes = []
+    for i, (old, value) in enumerate(zip(matches, values)):
+        if not suffix.fullmatch(value) or numeric_context(old.group()) == numeric_context(value):
+            continue
+        top, bottom = rows[i]
+        pad = (bottom-top)//2
+        isolated = crop.crop((0, max(0,top-pad), crop.width, min(crop.height,bottom+pad)))
+        confirmed, confidence = recognize(isolated, "eng", 7, data_dir)
+        change = {"line": i+1, "initial": old.group(), "retry": value, "confirmed": False}
+        if (confidence and min(confidence) >= 80 and numeric_context(confirmed) == numeric_context(value)
+                and re.sub(r"[0-9.\s]", "", value) == re.sub(r"[0-9.\s]", "", old.group())):
+            lines[i] = lines[i][:old.start()] + value
+            change["confirmed"] = True
+        changes.append(change)
+    return "\n".join(lines) if changes else text, changes
+
+
 def deskew_text(image, cjk):
     """Recover skewed text only when rotation strongly aligns text rows."""
     from PIL import Image
@@ -482,6 +524,12 @@ def ocr_page(page, lang, dpi, psm, data_dir, auto):
         if boxes and region_psm == 6 and lang.split("+")[0] in {"chi_sim", "chi_tra"}:
             try:
                 text, changes = refine_labels(crop, text, lang, data_dir)
+                refinements.extend({"region": index+1, **item} for item in changes)
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+                refinements.append({"region": index+1, "error": type(exc).__name__})
+        if angle is not None and region_psm == 6 and "eng" in lang.split("+"):
+            try:
+                text, changes = check_column_values(crop, text, data_dir)
                 refinements.extend({"region": index+1, **item} for item in changes)
             except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
                 refinements.append({"region": index+1, "error": type(exc).__name__})
@@ -929,6 +977,8 @@ def process_pdf(pdf: Path, out: Path, *, pages=None, ocr_lang="eng", tessdata_di
                             content = native + "\n\n[Full-page OCR; possible overlap]\n" + ocr
                         records[n] = {"method": "ocr", "text": content, "ocr": info,
                                       "note": "OCR; verify important details against original."}
+                        if any(item.get("confirmed") is False for item in info.get("refinements", [])):
+                            records[n]["note"] += " Numeric disagreement; verify values and units against original."
                         if info.get("vertical_line_mismatch"):
                             records[n]["note"] += " Vertical line count mismatch; inspect this page."
                         attempts = [info.get("retry", {}), *info.get("column_retries", [])]

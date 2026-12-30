@@ -81,3 +81,7 @@ Synthetic two-column pages with centered page numbers matched the reference afte
 ## v23
 
 Skew correction is used only when it improves line alignment and recovers columns. Two-column synthetic scans tilted by 3.5 degrees recovered reading order in Japanese, Simplified Chinese and Traditional Chinese. Narrow measurement columns are paired with labels after checking row alignment and units.
+
+## v24
+
+After deskewing, the measurement column and individual row are checked separately. Corrections require agreement and preserve signs and units. All 12 synthetic two-column scans across three languages and four angles (+/-3.5, -3.75 and 4.25 degrees) matched after whitespace removal.
