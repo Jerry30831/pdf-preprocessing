@@ -15,7 +15,7 @@ from pathlib import Path
 
 from visual_inventory import inventory, content_images
 
-VERSION = 27
+VERSION = 28
 BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "assets" / "tessdata"
 BASE = "https://mineru.net/api/v1/agent"
 LIMIT = 10_000_000
@@ -571,11 +571,13 @@ def read_grid(image, lang, data_dir):
                 alternate, second = recognize(crop, "eng", 7, data_dir)
                 if second and min(second) >= 70 and numeric_context(text.lower()) == numeric_context(alternate.lower()):
                     text, confidence = alternate, second
-            elif not multiline and lang.startswith("chi_sim") and re.search(r"[\u3400-\u9fff]", text):
-                alternate, second = recognize(crop.resize((crop.width//2,crop.height//2)), lang, 7, data_dir)
+            elif (not multiline and lang.startswith("chi_sim")
+                  and (re.search(r"[\u3400-\u9fff]", text) or min(confidence) < 65)):
+                alternate, second = recognize(crop.resize((crop.width//2,crop.height//2)), 'chi_sim', 7, data_dir)
                 if (second and min(second) >= 85 and sum(second)/len(second) >= sum(confidence)/len(confidence)+3
                         and numeric_context(text) == numeric_context(alternate)
-                        and meaningful(text) == meaningful(alternate)):
+                        and (meaningful(text) == meaningful(alternate)
+                             or (min(confidence) < 65 and re.fullmatch(r"[㐀-鿿]{2,}\d+", alternate)))):
                     text, confidence = alternate, second
             scores.extend(confidence)
             values.append(text)

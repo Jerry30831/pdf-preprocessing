@@ -101,3 +101,7 @@ Ruled tables now retain text above and below the grid. Embedded table images can
 ## v28
 
 Multiline cells are read line by line and combined within the same cell. Three synthetic six-row tables in Japanese, Simplified Chinese and Traditional Chinese matched the labels, English details, values and units.
+
+## v29
+
+Low-confidence Simplified Chinese cells are checked at a smaller scale. Three synthetic tables with negative numbers, decimals and empty cells matched in Japanese, Simplified Chinese and Traditional Chinese.
